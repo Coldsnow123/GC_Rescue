@@ -37,106 +37,140 @@ static void ack(unsigned port,unsigned seq,unsigned cmd,unsigned status) {
     assert(v[21]==seq && v[22]==cmd && v[23]==status);
     assert(v[27]==port && v[28]==3030 && v[29]==1);
 }
-static void command(unsigned port,float cmd,float seq,float a,float b) {
-    float v[]={3030,1,cmd,seq,a,b}; uint8_t bytes[28];
-    assert(JustFloat_Encode(v,6,bytes,28)==28);
-    /* An idle/DMA event in the middle of a frame is not a frame boundary. */
-    Protocol_RxDma(port,bytes,9); Protocol_Process();
-    Protocol_RxDma(port,bytes+9,19); Protocol_Process();
+static unsigned checks;
+static uint16_t packet(uint8_t *bytes,unsigned cmd,unsigned seq,uint32_t sid,uint32_t deadline,float a,float b) {
+    Compact_Frame f={0}; f.command=(uint8_t)cmd;f.sequence=(uint16_t)seq;
+    if(cmd==PROTO_CMD_OPEN_SESSION || cmd==PROTO_CMD_RUN) {f.length=8;}
+    if(cmd==PROTO_CMD_SET_SPEED || cmd==PROTO_CMD_SET_PI || cmd==PROTO_CMD_SET_PWM) {f.length=16;}
+    if(f.length) {Compact_WriteU32(f.payload,sid);Compact_WriteU32(f.payload+4,deadline);}
+    if(f.length==16) {Compact_WriteFloat(f.payload+8,a);Compact_WriteFloat(f.payload+12,b);}
+    return Compact_Encode(&f,bytes);
 }
-int main(void) {
-    float v[32],a,b; uint8_t bytes[28],noise[1100];
-    SpeedPI_ControlInit(); Protocol_Init();
-    command(1,2,1,20,20); ack(1,1,2,2); assert(!SpeedPI_IsEnabled());
-    command(1,4,2,0,0); ack(1,2,4,0);
-    command(1,2,3,20,-20); SpeedPI_ControlTick(); assert(duty[0]>0 && duty[1]<0);
-    command(0,1,11,0,0); ack(0,11,1,0); ack(1,3,2,0); /* directed ACK */
-    command(1,2,4,101,0); ack(1,4,2,3); SpeedPI_GetTarget(&a,&b); assert(a==20 && b==-20);
-    command(1,3,5,0,0); SpeedPI_ControlTick(); assert(!duty[0] && !duty[1]);
-    command(1,2,6,20,20); ack(1,6,2,2); /* STOP remains latched */
-    command(1,4,7,0,0); command(1,2,8,20,20);
-    tick=499; SpeedPI_ControlTick(); assert(SpeedPI_IsEnabled());
-    tick=500; SpeedPI_ControlTick(); /* deliberately no Protocol_Process */
-    assert(!SpeedPI_IsEnabled() && SpeedPI_HasTimedOut() && !duty[0] && !duty[1]);
-    command(1,2,9,20,20); ack(1,9,2,2);
-    tick=UINT32_MAX-100; command(1,4,10,0,0); command(1,2,12,20,20);
-    tick=398; SpeedPI_ControlTick(); assert(SpeedPI_IsEnabled());
-    tick=399; SpeedPI_ControlTick(); assert(!SpeedPI_IsEnabled());
-    command(0,4,20,1,0); ack(0,20,4,3); assert(!SpeedPI_IsEnabled());
-    command(0,99,21,0,0); ack(0,21,99,1);
-    command(0,6,22,-1,1); ack(0,22,6,3);
-    /* Invalid schema does not arm or overwrite the previous ACK. */
-    command(0,4,1.5f,0,0); ack(0,22,6,3);
-    {float bad[]={3031,1,4,23,0,0}; JustFloat_Encode(bad,6,bytes,28);}
-    Protocol_RxDma(0,bytes,28); Protocol_Process(); assert(!SpeedPI_IsEnabled());
-    {float bad[]={3030,1,4,23,NAN,0}; assert(!JustFloat_Encode(bad,6,bytes,28));}
-    memset(noise,0xA5,sizeof(noise));
-    Protocol_RxDma(0,noise,sizeof(noise)); Protocol_Process(); /* ring overflow */
-    command(0,1,24,0,0); ack(0,24,1,0);
-    Protocol_NotifyRxError(0); Protocol_Process(); command(0,1,25,0,0); ack(0,25,1,0);
-    /* TX busy skips a snapshot; most recent ACK appears after completion. */
-    {unsigned n=sent[0]; command(0,1,26,0,0); Protocol_SendTelemetry(); assert(sent[0]==n);}
-    ack(0,26,1,0);
-    imu.ax=INFINITY; snapshot(); assert(JustFloat_Decode(wire[0],132,v,32));
-    assert(v[4]==0 && ((unsigned)v[31]&1));
-    /* PWM 命令仍需要显式使能，ACK按来源口；输出不被PI覆盖。 */
-    imu.ax=0; tick=1000;
-    command(1,7,40,500.5f,250.25f); ack(1,40,7,2); assert(!SpeedPI_IsPwmMode());
-    command(1,4,41,0,0); command(1,7,42,500.5f,250.25f); ack(1,42,7,0);
-    assert(SpeedPI_IsPwmMode());
-    SpeedPI_GetTarget(&a,&b); assert(a==0 && b==0);
-    enc_a.speed_rpm=50; enc_b.speed_rpm=-50;
-    SpeedPI_ControlTick(); assert(duty[0]==500.5f && duty[1]==250.25f);
-    snapshot(); assert(JustFloat_Decode(wire[1],132,v,32));
-    assert(((unsigned)v[31]&4) && v[2]==0 && v[3]==0);
-    command(0,1,43,0,0); ack(0,43,1,0); ack(1,42,7,0);
-    /* 非法PWM不截断、不切模式、不刷新命令超时。 */
-    tick=1499;
-    command(1,7,44,1000.5f,0); ack(1,44,7,3);
-    command(1,7,45,0,1000.5f); ack(1,45,7,3);
-    command(1,7,46,-0.125f,0); ack(1,46,7,3);
-    command(1,7,47,0,-0.125f); ack(1,47,7,3);
-    assert(!SpeedPI_TrySetPwm(1000.5f,0));
-    assert(!SpeedPI_TrySetPwm(NAN,0) && !SpeedPI_TrySetPwm(0,NAN));
-    assert(!SpeedPI_TrySetPwm(INFINITY,0) && !SpeedPI_TrySetPwm(0,-INFINITY));
-    assert(!SpeedPI_TrySetPwm(-0.125f,0));
-    SpeedPI_ControlTick(); assert(duty[0]==500.5f && duty[1]==250.25f);
-    tick=1500; SpeedPI_ControlTick();
-    assert(!SpeedPI_IsEnabled() && SpeedPI_HasTimedOut() && !duty[0] && !duty[1]);
-    assert(!SpeedPI_IsPwmMode()); command(1,7,48,200,200); ack(1,48,7,2);
-    /* 小数、100%端点、零值；切回速度模式后仍可反向。 */
-    enc_a.speed_rpm=enc_b.speed_rpm=0;
-    command(0,4,49,0,0); command(0,7,50,1000.0f,0.125f); ack(0,50,7,0);
-    SpeedPI_ControlTick(); assert(duty[0]==1000.0f && duty[1]==0.125f);
-    command(0,7,65,0.125f,1000.0f); ack(0,65,7,0);
-    SpeedPI_ControlTick(); assert(duty[0]==0.125f && duty[1]==1000.0f);
-    command(0,7,51,0,0); SpeedPI_ControlTick();
-    assert(SpeedPI_IsPwmMode() && !duty[0] && !duty[1]);
-    enc_a.speed_rpm=50; enc_b.speed_rpm=-50;
-    SpeedPI_ControlTick(); assert(!duty[0] && !duty[1]);
-    enc_a.speed_rpm=enc_b.speed_rpm=0;
-    command(0,2,52,20,-20); SpeedPI_ControlTick();
-    assert(!SpeedPI_IsPwmMode() && duty[0]==70 && duty[1]==-70);
-    command(0,7,53,300,400); assert(!duty[0] && !duty[1]);
-    SpeedPI_ControlTick(); assert(duty[0]==300 && duty[1]==400);
-    command(0,6,54,3,0.5f); SpeedPI_ControlTick();
-    assert(SpeedPI_IsPwmMode() && duty[0]==300 && duty[1]==400);
-    command(0,2,55,10,-10); SpeedPI_ControlTick();
-    assert(!SpeedPI_IsPwmMode() && duty[0]==35 && duty[1]==-35);
-    command(0,7,56,200.5f,200.25f); SpeedPI_ControlTick();
-    command(0,3,57,0,0); assert(!duty[0] && !duty[1]);
-    SpeedPI_ControlTick(); assert(!duty[0] && !duty[1] && !SpeedPI_IsPwmMode());
-    command(0,7,58,1000,1000); ack(0,58,7,2);
-    /* PWM刷新与HAL计数回绕；RUN清空PWM模式和旧输出。 */
-    tick=UINT32_MAX-100; command(1,4,59,0,0); command(1,7,60,120,240);
-    tick=398; SpeedPI_ControlTick(); assert(SpeedPI_IsEnabled() && duty[0]==120);
-    command(1,7,61,121,241); tick=897; SpeedPI_ControlTick();
-    assert(SpeedPI_IsEnabled() && duty[0]==121 && duty[1]==241);
-    tick=898; SpeedPI_ControlTick(); assert(SpeedPI_HasTimedOut() && !duty[0] && !duty[1]);
-    command(1,4,62,0,0); command(1,7,63,100,200); SpeedPI_ControlTick();
-    command(1,4,64,0,0); assert(!SpeedPI_IsPwmMode() && !duty[0] && !duty[1]);
-    SpeedPI_GetTarget(&a,&b); assert(a==0 && b==0);
-    puts("PASS: direct PWM float 0..1000, fractions, full duty, invalid bounds, directed ACK, telemetry mode, mode/PI reset, STOP/RUN and timeout wrap");
-    puts("PASS: command validation, directed ACK, STOP latch, 500ms watchdog, tick wrap, RX recovery, TX busy, finite telemetry");
+static void command(unsigned port,unsigned cmd,unsigned seq,uint32_t sid,uint32_t deadline,float a,float b) {
+    uint8_t bytes[74];uint16_t n=packet(bytes,cmd,seq,sid,deadline,a,b);
+    assert(n>=10); Protocol_RxDma((uint8_t)port,bytes,9);Protocol_Process();
+    Protocol_RxDma((uint8_t)port,bytes+9,(uint16_t)(n-9));Protocol_Process();++checks;
+}
+static void reset(uint32_t now) {
+    tick=now;memset(&imu,0,sizeof imu);memset(sent,0,sizeof sent);
+    enc_a.speed_rpm=enc_b.speed_rpm=0;SpeedPI_ControlInit();Protocol_Init();
+}
+static void arm(unsigned port,uint32_t sid,unsigned seq) {
+    command(port,8,seq,sid,tick+300,0,0);ack(port,seq,8,0);
+    command(port,4,(seq+1)&65535,sid,tick+300,0,0);ack(port,(seq+1)&65535,4,0);
+    assert(SpeedPI_IsEnabled());
+}
+static void parser_tests(void) {
+    Compact_Frame f={0},out;Compact_Parser p;
+    uint8_t raw[74],bad[74];uint16_t n;unsigned i,j,found;
+    assert(Compact_Crc16((const uint8_t*)"123456789",9)==0x29B1);
+    f.command=7;f.length=8;f.sequence=42;
+    Compact_WriteFloat(f.payload,500.5f);Compact_WriteFloat(f.payload+4,250.25f);
+    n=Compact_Encode(&f,raw);
+    {const uint8_t golden[]={0xA5,0x5A,2,7,8,0,42,0,0,0x40,0xFA,0x43,0,0x40,0x7A,0x43,0xB4,0x94};
+     assert(n==sizeof golden && memcmp(raw,golden,n)==0);}
+    /* 每个线上bit都翻转一次：均不能成为有效帧。 */
+    for(i=0;i<n*8U;++i) {
+        memcpy(bad,raw,n);bad[i/8]^=(uint8_t)(1U<<(i%8));Compact_Init(&p);found=0;
+        for(j=0;j<n;++j) {found+=Compact_Push(&p,bad[j],0,&out);}assert(!found);
+    }
+    Compact_Init(&p);found=0;
+    for(i=0;i<300;++i) {
+        assert(!Compact_Push(&p,0x37,0,&out));
+        for(j=0;j<n;++j) {found+=Compact_Push(&p,raw[j],0,&out);}
+    }
+    assert(found==300 && p.used==0);
+    Compact_Init(&p);for(i=0;i<9;++i) {assert(!Compact_Push(&p,raw[i],0,&out));}
+    Compact_Expire(&p,50);assert(p.used==0);
+    found=0;for(i=0;i<n;++i) {found+=Compact_Push(&p,raw[i],51,&out);}assert(found==1);
+    /* payload内含SOF仍按长度完整解码。 */
+    memset(&f,0,sizeof f);f.command=99;f.length=64;memset(f.payload,0xA5,64);f.payload[1]=0x5A;
+    n=Compact_Encode(&f,raw);Compact_Init(&p);found=0;
+    for(i=0;i<n;++i) {found+=Compact_Push(&p,raw[i],0,&out);}assert(found==1 && out.length==64);
+    puts("PASS: CRC golden vector, every bit flipped, bounded fragments/noise/embedded SOF/max payload/parser timeout");
+}
+int main(int argc,char **argv) {
+    float a,b,v[32];uint8_t raw[74],noise[1100];uint16_t n;unsigned i;
+    parser_tests();reset(1000);
+    command(1,1,9,0,0,0,0);ack(1,9,1,0);
+    {float legacy[]={3030,1,4,2,0,0};uint8_t bytes[28];JustFloat_Encode(legacy,6,bytes,28);
+     Protocol_RxDma(1,bytes,28);Protocol_Process();assert(!SpeedPI_IsEnabled());ack(1,9,1,0);}
+    command(1,7,10,123,1100,500.5f,250.25f);ack(1,10,7,4);
+    arm(1,123,20);
+    command(0,8,30,456,1200,0,0);ack(0,30,8,7);
+    command(0,7,31,123,1200,100,100);ack(0,31,7,4);
+    command(1,7,22,123,1150,500.5f,250.25f);ack(1,22,7,0);
+    SpeedPI_ControlTick();assert(duty[0]==500.5f&&duty[1]==250.25f);
+    snapshot();assert(JustFloat_Decode(wire[1],132,v,32));assert(((unsigned)v[31]&4) && v[2]==0 && v[3]==0);
+    command(0,1,32,0,0,0,0);ack(0,32,1,0);ack(1,22,7,0);
+    /* 旧序号、同序号不同载荷、新RUN不得覆盖目标；查询/PI不续期。 */
+    command(1,7,21,123,1300,100,100);ack(1,21,7,6);
+    command(1,7,22,123,1300,100,100);ack(1,22,7,6);
+    command(1,4,23,123,1300,0,0);ack(1,23,4,7);
+    tick=1100;command(1,7,22,123,1150,500.5f,250.25f);ack(1,22,7,0);
+    command(1,6,23,123,1300,3,0.5f);ack(1,23,6,0);
+    tick=1149;SpeedPI_ControlTick();assert(SpeedPI_IsEnabled());
+    tick=1150;SpeedPI_ControlTick();assert(!SpeedPI_IsEnabled()&&SpeedPI_HasTimedOut()&&!duty[0]&&!duty[1]);
+    command(1,4,24,123,1300,0,0);ack(1,24,4,4);
+    command(1,8,25,123,1300,0,0);ack(1,25,8,4);
+    arm(0,456,40);
+    command(0,7,42,456,tick+200,1000,0.125f);SpeedPI_ControlTick();assert(duty[0]==1000&&duty[1]==0.125f);
+    command(0,7,43,456,tick+200,-0.125f,0);ack(0,43,7,3);
+    command(0,7,43,456,tick+200,NAN,0);ack(0,43,7,3);
+    command(0,7,43,456,tick+200,1000.01f,0);ack(0,43,7,3);
+    command(0,7,43,456,tick+200,0.125f,1000);ack(0,43,7,0);
+    SpeedPI_ControlTick();assert(duty[0]==0.125f&&duty[1]==1000);
+    command(0,2,44,456,tick+200,20,-20);SpeedPI_ControlTick();assert(!SpeedPI_IsPwmMode()&&duty[0]==70&&duty[1]==-70);
+    command(0,7,45,456,tick+200,0,0);SpeedPI_ControlTick();assert(SpeedPI_IsPwmMode()&&!duty[0]&&!duty[1]);
+    command(1,3,1,0,0,0,0);assert(!SpeedPI_IsEnabled());
+    command(0,4,46,456,tick+200,0,0);ack(0,46,4,4);
+    /* 同OPEN重发只回复，不延长领取有效期。 */
+    reset(2000);command(1,8,5,222,2100,0,0);command(1,8,5,222,2100,0,0);ack(1,5,8,0);
+    tick=2100;command(1,4,6,222,2200,0,0);ack(1,6,4,4);
+    /* seq uint16回绕及半范围；时间uint32回绕。 */
+    reset(UINT32_MAX-50U);arm(1,333,65534);
+    command(1,7,0,333,tick+100U,120,240);ack(1,0,7,0);
+    command(1,7,32768,333,tick+100U,300,300);ack(1,32768,7,6);
+    tick=48;SpeedPI_ControlTick();assert(SpeedPI_IsEnabled()&&duty[0]==120);
+    tick=49;SpeedPI_ControlTick();assert(!SpeedPI_IsEnabled()&&SpeedPI_HasTimedOut());
+    /* 到期、过远、最小正deadline；接受失败不能推进seq。 */
+    reset(3000);arm(1,444,1);
+    command(1,7,3,444,3000,1,2);ack(1,3,7,5);
+    command(1,7,3,444,2999,1,2);ack(1,3,7,5);
+    command(1,7,3,444,3401,1,2);ack(1,3,7,5);
+    command(1,7,3,444,3400,1,2);ack(1,3,7,0);
+    command(1,7,4,444,3001,3,4);ack(1,4,7,0);tick=3001;SpeedPI_ControlTick();assert(!SpeedPI_IsEnabled());
+    /* 即使定时中断暂未触发，新目标也不能复活已过期输出。 */
+    reset(4000);arm(1,555,1);command(1,7,3,555,4100,3,4);
+    tick=4100;command(1,7,4,555,4200,5,6);assert(!SpeedPI_IsEnabled());ack(1,4,7,4);
+    /* 纯本地API的500ms后备保护仍独立存在。 */
+    reset(5000);SpeedPI_SetEnabled(1);assert(SpeedPI_TrySetPwm(10,20));tick=5499;SpeedPI_ControlTick();assert(SpeedPI_IsEnabled());
+    tick=5500;SpeedPI_ControlTick();assert(!SpeedPI_IsEnabled()&&SpeedPI_HasTimedOut());
+    /* 有效会话中CRC损坏不改变ACK、目标或有效期。 */
+    reset(6000);arm(1,666,1);command(1,7,3,666,6200,500.5f,250.25f);
+    n=packet(raw,7,4,666,6300,100,100);raw[18]^=1;
+    Protocol_RxDma(1,raw,n);Protocol_Process();ack(1,3,7,0);
+    SpeedPI_ControlTick();assert(duty[0]==500.5f&&duty[1]==250.25f);
+    tick=6200;SpeedPI_ControlTick();assert(!SpeedPI_IsEnabled());
+    /* 收包溢出/硬件错误让当前owner锁止；之后可以查询及新会话。 */
+    reset(7000);arm(1,777,1);memset(noise,0xA5,sizeof noise);
+    Protocol_RxDma(1,noise,sizeof noise);Protocol_Process();assert(!SpeedPI_IsEnabled());
+    command(1,1,10,0,0,0,0);ack(1,10,1,0);
+    arm(1,778,11);Protocol_NotifyRxError(1);Protocol_Process();assert(!SpeedPI_IsEnabled());
+    /* 同轮OPEN明确USART3优先。 */
+    reset(8000);n=packet(raw,8,1,111,8200,0,0);Protocol_RxDma(0,raw,n);
+    n=packet(raw,8,1,112,8200,0,0);Protocol_RxDma(1,raw,n);Protocol_Process();ack(1,1,8,0);ack(0,1,8,7);
+    /* 固定32路上行、非有限值标志和TX忙保留逻辑。 */
+    imu.ax=INFINITY;snapshot();assert(JustFloat_Decode(wire[0],132,v,32));assert(v[4]==0&&((unsigned)v[31]&1));
+    {unsigned count=sent[0];Protocol_SendTelemetry();assert(sent[0]==count);}
+    SpeedPI_GetTarget(&a,&b);assert(a==0&&b==0);
+    /* Python生成的文件可经真实C解析与业务回放。 */
+    if(argc>1) {
+        FILE *fp=fopen(argv[1],"rb");int c;assert(fp);reset(10000);
+        while((c=fgetc(fp))!=EOF) {uint8_t ch=(uint8_t)c;Protocol_RxDma(1,&ch,1);Protocol_Process();}fclose(fp);
+        SpeedPI_ControlTick();assert(duty[0]==500.5f&&duty[1]==250.25f);ack(1,3,7,0);
+    }
+    for(i=0;i<2;++i) {assert(sent[i]>0);}
+    printf("PASS: %u commands, owner/STOP/session/seq/deadline/watchdog, PWM float limits, unchanged JustFloat telemetry\n",checks);
     return 0;
 }

@@ -14,12 +14,12 @@
 #define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U))
 typedef struct {
     uint8_t bytes[RX_RING_SIZE];
-    volatile uint16_t read, write;
+    volatile uint16_t read,write;
     volatile uint8_t fault;
     volatile uint32_t dropped;
-    JustFloat_Parser parser;
+    Compact_Parser parser;
     uint32_t invalid_frames;
-    float ack_seq, ack_cmd, ack_status;
+    float ack_seq,ack_cmd,ack_status;
     uint8_t tx[TELEMETRY_BYTES];
     volatile uint8_t tx_busy;
     uint32_t tx_skipped;
@@ -27,106 +27,140 @@ typedef struct {
 static PortState ports[2];
 static uint32_t telemetry_tick;
 static uint16_t telemetry_sequence;
+/* 单一运动控制权；协议主循环是唯一写者。TIM4独立管理到期停机。 */
+static int8_t owner=-1;
+static uint32_t session,claim_deadline,retired_session[2];
+static uint8_t was_armed;
+static Compact_Frame last_applied;
 
 static UART_HandleTypeDef *PortHandle(uint8_t port)
 {
     return port==PROTOCOL_PORT_HOST ? &huart3 : &huart2;
 }
+static void RetireSession(void)
+{
+    if(owner>=0) { retired_session[(uint8_t)owner]=session; }
+    owner=-1; session=0U; was_armed=0U;
+    memset(&last_applied,0,sizeof(last_applied));
+}
+static void CheckSession(void)
+{
+    if (SpeedPI_CommandExpired()) { SpeedPI_DisarmTimeout(); }
+    if(owner>=0 && ((was_armed && !SpeedPI_IsEnabled()) ||
+       (!was_armed && (int32_t)(HAL_GetTick()-claim_deadline)>=0))) { RetireSession(); }
+}
 void Protocol_Init(void)
 {
     uint8_t p;
     memset(ports,0,sizeof(ports));
-    for (p=0U;p<2U;++p) {
-        JustFloat_ParserInit(&ports[p].parser,PROTOCOL_COMMAND_CHANNELS);
-        ports[p].ack_seq=-1.0f; ports[p].ack_status=-1.0f;
+    memset(retired_session,0,sizeof(retired_session));
+    owner=-1;session=0U;was_armed=0U;
+    memset(&last_applied,0,sizeof(last_applied));
+    for(p=0U;p<2U;++p) {
+        Compact_Init(&ports[p].parser);
+        ports[p].ack_seq=-1.0f;ports[p].ack_status=-1.0f;
     }
-    telemetry_tick=HAL_GetTick(); telemetry_sequence=0U;
+    telemetry_tick=HAL_GetTick();telemetry_sequence=0U;
 }
-/* ISR 仅搬运字节。解析与命令执行均留在主循环。 */
+/* ISR仅搬运字节；解析和业务留在主循环。 */
 void Protocol_RxDma(uint8_t port,const uint8_t *data,uint16_t length)
 {
     uint16_t i;
     PortState *s;
-    if (port>PROTOCOL_PORT_HOST || !data) { return; }
+    if(port>PROTOCOL_PORT_HOST || !data) { return; }
     s=&ports[port];
-    if (s->fault) { s->dropped+=length; return; }
-    for (i=0U;i<length;++i) {
+    if(s->fault) { s->dropped+=length;return; }
+    for(i=0U;i<length;++i) {
         uint16_t next=(uint16_t)((s->write+1U)%RX_RING_SIZE);
-        if (next==s->read) {
-            s->dropped+=length-i; s->fault=1U; break;
-        }
-        s->bytes[s->write]=data[i];
-        __DMB();
-        s->write=next;
+        if(next==s->read) {s->dropped+=length-i;s->fault=1U;break;}
+        s->bytes[s->write]=data[i];__DMB();s->write=next;
     }
 }
 void Protocol_NotifyRxError(uint8_t port)
 {
-    if (port<=PROTOCOL_PORT_HOST) { ports[port].fault=1U; }
+    if(port<=PROTOCOL_PORT_HOST) {ports[port].fault=1U;}
 }
 static uint8_t ReadByte(PortState *s,uint8_t *byte)
 {
-    if (s->read==s->write) { return 0U; }
-    *byte=s->bytes[s->read];
-    __DMB();
-    s->read=(uint16_t)((s->read+1U)%RX_RING_SIZE);
-    return 1U;
+    if(s->read==s->write) {return 0U;}
+    *byte=s->bytes[s->read];__DMB();s->read=(uint16_t)((s->read+1U)%RX_RING_SIZE);return 1U;
 }
-static uint8_t IsInteger(float v,float max)
+static uint8_t SameFrame(const Compact_Frame *a,const Compact_Frame *b)
 {
-    return isfinite(v) && v>=0.0f && v<=max && v==(float)(uint32_t)v;
+    return a->command==b->command && a->sequence==b->sequence && a->length==b->length &&
+           a->flags==b->flags && memcmp(a->payload,b->payload,a->length)==0;
 }
-static void HandleCommand(PortState *s,const float *v)
+static uint8_t Execute(uint8_t port,const Compact_Frame *f)
 {
-    uint8_t cmd,status=PROTO_STATUS_OK;
-    if (v[0]!=PROTOCOL_MAGIC || v[1]!=PROTOCOL_VERSION ||
-        !IsInteger(v[2],255.0f) || !IsInteger(v[3],65535.0f)) {
-        ++s->invalid_frames; return;
+    uint8_t size;
+    uint32_t sid,deadline;
+    int32_t remaining;
+    float a=0.0f,b=0.0f;
+    CheckSession();
+    switch(f->command) {
+    case PROTO_CMD_HELLO:case PROTO_CMD_GET_STATUS:case PROTO_CMD_STOP:size=0U;break;
+    case PROTO_CMD_OPEN_SESSION:case PROTO_CMD_RUN:size=8U;break;
+    case PROTO_CMD_SET_SPEED:case PROTO_CMD_SET_PI:case PROTO_CMD_SET_PWM:size=16U;break;
+    default:return PROTO_STATUS_BAD_COMMAND;
     }
-    cmd=(uint8_t)v[2];
-    /* 解码层已拒绝NaN/Inf；无参数命令的保留字段必须为0。 */
-    if (cmd!=PROTO_CMD_SET_SPEED && cmd!=PROTO_CMD_SET_PI && cmd!=PROTO_CMD_SET_PWM &&
-        (v[4]!=0.0f || v[5]!=0.0f)) {
-        status=PROTO_STATUS_BAD_ARGUMENT;
-    } else {
-        switch (cmd) {
-        case PROTO_CMD_HELLO:
-        case PROTO_CMD_GET_STATUS:
-            break;
-        case PROTO_CMD_RUN:
-            SpeedPI_SetEnabled(1U);
-            break;
-        case PROTO_CMD_STOP:
-            SpeedPI_SetEnabled(0U);
-            break;
-        case PROTO_CMD_SET_SPEED:
-            if (fabsf(v[4])>PROTOCOL_MAX_TARGET_RPM || fabsf(v[5])>PROTOCOL_MAX_TARGET_RPM) {
-                status=PROTO_STATUS_BAD_ARGUMENT;
-            } else if (!SpeedPI_TrySetTarget(v[4],v[5])) {
-                status=PROTO_STATUS_NOT_ARMED;
-            }
-            break;
-        case PROTO_CMD_SET_PI:
-            if (v[4]<0.0f || v[4]>100.0f || v[5]<0.0f || v[5]>100.0f) {
-                status=PROTO_STATUS_BAD_ARGUMENT;
-            } else { SpeedPI_SetGains(v[4],v[5]); }
-            break;
-        case PROTO_CMD_SET_PWM:
-            if (!isfinite(v[4]) || !isfinite(v[5]) ||
-                v[4]<0.0f || v[4]>MOTOR_DUTY_MAX ||
-                v[5]<0.0f || v[5]>MOTOR_DUTY_MAX) {
-                status=PROTO_STATUS_BAD_ARGUMENT;
-            } else if (!SpeedPI_TrySetPwm(v[4],v[5])) {
-                status=PROTO_STATUS_NOT_ARMED;
-            }
-            break;
-        default:
-            status=PROTO_STATUS_BAD_COMMAND;
-            break;
+    if(f->length!=size || f->flags!=0U) {return PROTO_STATUS_BAD_ARGUMENT;}
+    if(f->command==PROTO_CMD_STOP) {
+        SpeedPI_SetEnabled(0U);RetireSession();return PROTO_STATUS_OK;
+    }
+    if(f->command==PROTO_CMD_HELLO || f->command==PROTO_CMD_GET_STATUS) {return PROTO_STATUS_OK;}
+    sid=Compact_ReadU32(f->payload);deadline=Compact_ReadU32(f->payload+4U);
+    if(sid==0U) {return PROTO_STATUS_BAD_ARGUMENT;}
+    remaining=(int32_t)(deadline-HAL_GetTick());
+    if(remaining<=0 || remaining>(int32_t)PROTOCOL_TARGET_TTL_MAX_MS) {return PROTO_STATUS_EXPIRED;}
+    if(f->command==PROTO_CMD_OPEN_SESSION) {
+        if(owner>=0) {
+            if(owner==(int8_t)port && sid==session && SameFrame(f,&last_applied)) {return PROTO_STATUS_OK;}
+            return PROTO_STATUS_BUSY;
         }
+        if(SpeedPI_IsEnabled()) {return PROTO_STATUS_BUSY;}
+        if(sid==retired_session[0] || sid==retired_session[1]) {return PROTO_STATUS_BAD_SESSION;}
+        owner=(int8_t)port;session=sid;claim_deadline=deadline;was_armed=0U;last_applied=*f;
+        return PROTO_STATUS_OK;
     }
-    /* 每口锁存最近一次ACK；固定通道，不插入短帧影响VOFA曲线。 */
-    s->ack_seq=v[3]; s->ack_cmd=v[2]; s->ack_status=(float)status;
+    if(owner!=(int8_t)port || session!=sid) {return PROTO_STATUS_BAD_SESSION;}
+    if(f->sequence==last_applied.sequence) {
+        /* 相同帧只重报结果，不刷新deadline、不重置PI。 */
+        return SameFrame(f,&last_applied) ? PROTO_STATUS_OK : PROTO_STATUS_STALE;
+    }
+    if(!Compact_SequenceNewer(f->sequence,last_applied.sequence)) {return PROTO_STATUS_STALE;}
+    if(size==16U) {
+        a=Compact_ReadFloat(f->payload+8U);b=Compact_ReadFloat(f->payload+12U);
+        if(!isfinite(a)||!isfinite(b)) {return PROTO_STATUS_BAD_ARGUMENT;}
+    }
+    switch(f->command) {
+    case PROTO_CMD_RUN:
+        if(was_armed || SpeedPI_IsEnabled()) {return PROTO_STATUS_BUSY;}
+        if(!SpeedPI_TryEnableUntil(deadline)) {return PROTO_STATUS_EXPIRED;}
+        was_armed=1U;break;
+    case PROTO_CMD_SET_SPEED:
+        if(fabsf(a)>PROTOCOL_MAX_TARGET_RPM || fabsf(b)>PROTOCOL_MAX_TARGET_RPM) {return PROTO_STATUS_BAD_ARGUMENT;}
+        if(!SpeedPI_TrySetTargetUntil(a,b,deadline)) {return PROTO_STATUS_NOT_ARMED;}
+        break;
+    case PROTO_CMD_SET_PWM:
+        if(a<0.0f||a>MOTOR_DUTY_MAX||b<0.0f||b>MOTOR_DUTY_MAX) {return PROTO_STATUS_BAD_ARGUMENT;}
+        if(!SpeedPI_TrySetPwmUntil(a,b,deadline)) {return PROTO_STATUS_NOT_ARMED;}
+        break;
+    case PROTO_CMD_SET_PI:
+        if(a<0.0f||a>100.0f||b<0.0f||b>100.0f) {return PROTO_STATUS_BAD_ARGUMENT;}
+        SpeedPI_SetGains(a,b);break;
+    default:return PROTO_STATUS_BAD_COMMAND;
+    }
+    last_applied=*f;
+    return PROTO_STATUS_OK;
+}
+static void HandleCommand(uint8_t port,const Compact_Frame *frame)
+{
+    PortState *s=&ports[port];
+    uint8_t status;
+    if(s->fault) {return;}
+    status=Execute(port,frame);
+    /* 上行保持原132B JustFloat；ACK只更新原通道21..23，不插入任何二进制应答。 */
+    s->ack_seq=(float)frame->sequence;s->ack_cmd=(float)frame->command;s->ack_status=(float)status;
 }
 static float CounterFloat(uint32_t n)
 {
@@ -176,35 +210,38 @@ void Protocol_SendTelemetry(void)
 void Protocol_Process(void)
 {
     uint8_t p;
-    for (p=0U;p<2U;++p) {
-        PortState *s=&ports[p];
+    CheckSession();
+    /* 同一轮两口都排队OPEN时，明确优先USART3。现有owner不能被抢占。 */
+    for(p=0U;p<2U;++p) {
+        uint8_t port=(uint8_t)(PROTOCOL_PORT_HOST-p);
+        PortState *s=&ports[port];
         uint16_t budget=RX_RING_SIZE;
         uint8_t byte;
-        float command[PROTOCOL_COMMAND_CHANNELS];
-        if (s->fault) {
+        Compact_Frame command;
+        if(s->fault) {
             uint32_t mask=__get_PRIMASK();
-            __disable_irq();
-            s->read=s->write; s->fault=0U;
-            if (mask==0U) { __enable_irq(); }
+            __disable_irq();s->read=s->write;s->fault=0U;
+            if(mask==0U) {__enable_irq();}
+            if(owner==(int8_t)port) {SpeedPI_DisarmTimeout();RetireSession();}
             s->invalid_frames+=s->parser.discarded_bytes+1U;
-            JustFloat_ParserInit(&s->parser,PROTOCOL_COMMAND_CHANNELS);
+            Compact_Init(&s->parser);
         }
-        while (budget-- > 0U && !s->fault && ReadByte(s,&byte)) {
-            if (JustFloat_PushByte(&s->parser,byte,command)) { HandleCommand(s,command); }
+        Compact_Expire(&s->parser,HAL_GetTick());
+        while(budget-- > 0U && !s->fault && ReadByte(s,&byte)) {
+            if(Compact_Push(&s->parser,byte,HAL_GetTick(),&command)) {HandleCommand(port,&command);}
         }
     }
-    if ((uint32_t)(HAL_GetTick()-telemetry_tick)>=PROTOCOL_TELEM_PERIOD_MS) {
-        telemetry_tick=HAL_GetTick();
-        Protocol_SendTelemetry();
+    if((uint32_t)(HAL_GetTick()-telemetry_tick)>=PROTOCOL_TELEM_PERIOD_MS) {
+        telemetry_tick=HAL_GetTick();Protocol_SendTelemetry();
     }
 }
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
-    if (huart==&huart2) { ports[PROTOCOL_PORT_DEBUG].tx_busy=0U; }
-    else if (huart==&huart3) { ports[PROTOCOL_PORT_HOST].tx_busy=0U; }
+    if(huart==&huart2) {ports[PROTOCOL_PORT_DEBUG].tx_busy=0U;}
+    else if(huart==&huart3) {ports[PROTOCOL_PORT_HOST].tx_busy=0U;}
 }
 uint32_t Protocol_GetRxErrorCount(uint8_t port)
 {
-    if (port>PROTOCOL_PORT_HOST) { return 0U; }
+    if(port>PROTOCOL_PORT_HOST) {return 0U;}
     return ports[port].invalid_frames+ports[port].parser.discarded_bytes;
 }

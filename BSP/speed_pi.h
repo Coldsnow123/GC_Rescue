@@ -15,6 +15,11 @@ void SpeedPI_SetTarget(float target_a_rpm, float target_b_rpm);
 uint8_t SpeedPI_TrySetTarget(float target_a_rpm, float target_b_rpm);
 /* 直接PWM：float千分比[0,1000]，500.5=50.05%，原正向；需RUN和周期刷新。 */
 uint8_t SpeedPI_TrySetPwm(float duty_a, float duty_b);
+uint8_t SpeedPI_TrySetTargetUntil(float target_a_rpm,float target_b_rpm,uint32_t valid_until);
+uint8_t SpeedPI_TrySetPwmUntil(float duty_a,float duty_b,uint32_t valid_until);
+void SpeedPI_DisarmTimeout(void);
+uint8_t SpeedPI_TryEnableUntil(uint32_t valid_until);
+uint8_t SpeedPI_CommandExpired(void);
 uint8_t SpeedPI_IsPwmMode(void);
 void SpeedPI_GetTarget(float *target_a_rpm, float *target_b_rpm);
 void SpeedPI_SetGains(float kp, float ki);

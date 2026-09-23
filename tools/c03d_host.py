@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""C30D JustFloat 调试工具/客户端，Python 3.10+，Windows / Ubuntu 22.04。
+"""C30D紧凑二进制下行/JustFloat上行客户端，Python 3.10+，Windows / Ubuntu 22.04。
 协议处理仅依赖标准库；实际串口使用 pyserial。"""
 import argparse
+import binascii
+from functools import lru_cache
 from dataclasses import dataclass
 import math
 import secrets
@@ -11,13 +13,20 @@ import time
 
 TAIL = bytes.fromhex("00 00 80 7F")
 MAGIC, VERSION = 3030.0, 1.0
-COMMAND_CHANNELS, TELEMETRY_CHANNELS = 6, 32
+TELEMETRY_CHANNELS = 32
+DOWNLINK_VERSION = 2
+MAX_PAYLOAD = 64
+DEFAULT_TTL_MS = 250
+MAX_TTL_MS = 400
+OPEN_SESSION = 8
+UINT32_MASK = 0xffffffff
 MAX_TARGET_RPM = 100.0  # 与 protocol.h 的软件调试限幅同步，不是电机规格。
 MAX_PWM = 1000.0  # float千分比：500.5=50.05%，1000=100%；板端按实际ARR换算。
 HELLO, SET_SPEED, STOP, RUN, GET_STATUS, SET_PI, SET_PWM = range(1, 8)
 COMMANDS = {"hello": HELLO, "speed": SET_SPEED, "stop": STOP,
-            "run": RUN, "status": GET_STATUS, "pi": SET_PI, "pwm": SET_PWM}
-STATUS_NAMES = {0: "OK", 1: "unknown command", 2: "not armed (send RUN first)", 3: "bad argument"}
+            "run": RUN, "status": GET_STATUS, "pi": SET_PI, "pwm": SET_PWM, "open": OPEN_SESSION}
+STATUS_NAMES = {0: "OK", 1: "unknown command", 2: "not armed (send RUN first)", 3: "bad argument", 4: "wrong/retired session",
+                5: "expired/future deadline", 6: "duplicate conflict/old sequence", 7: "controller busy"}
 CHANNEL_NAMES = (
     "speed_a_rpm", "speed_b_rpm", "target_a_rpm", "target_b_rpm",
     "ax_g", "ay_g", "az_g", "gx_dps", "gy_dps", "gz_dps",
@@ -49,26 +58,77 @@ def decode_frame(frame, channels):
     return values
 
 
-def build_command(command, sequence, a=0.0, b=0.0):
+def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None):
     if command not in COMMANDS.values() or int(command) != command:
         raise ValueError("unknown command")
-    if not isinstance(sequence, int) or not 0 <= sequence <= 65535:
+    if type(sequence) is not int or not 0 <= sequence <= 65535:
         raise ValueError("sequence must be an integer in 0..65535")
     a, b = float(a), float(b)
     if not (math.isfinite(a) and math.isfinite(b)):
         raise ValueError("arguments must be finite")
-    if command == SET_SPEED:
-        if max(abs(a), abs(b)) > MAX_TARGET_RPM:
-            raise ValueError("speed exceeds software limit +/-100 rpm")
-    elif command == SET_PI:
-        if not (0 <= a <= 100 and 0 <= b <= 100):
-            raise ValueError("PI gains must be in 0..100")
-    elif command == SET_PWM:
-        if not (0.0 <= a <= MAX_PWM and 0.0 <= b <= MAX_PWM):
-            raise ValueError("PWM must be finite float values in 0.0..1000.0")
-    elif a != 0 or b != 0:
+    if command == SET_SPEED and max(abs(a), abs(b)) > MAX_TARGET_RPM:
+        raise ValueError("speed exceeds software limit +/-100 rpm")
+    if command == SET_PI and not (0 <= a <= 100 and 0 <= b <= 100):
+        raise ValueError("PI gains must be in 0..100")
+    if command == SET_PWM and not (0 <= a <= MAX_PWM and 0 <= b <= MAX_PWM):
+        raise ValueError("PWM must be finite float values in 0..1000")
+    if command not in (SET_SPEED, SET_PI, SET_PWM) and (a != 0 or b != 0):
         raise ValueError("reserved arguments must be zero")
-    return encode_channels((MAGIC, VERSION, command, sequence, a, b))
+    payload = b""
+    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI):
+        if type(session) is not int or not 1 <= session <= UINT32_MASK:
+            raise ValueError("this command requires a nonzero uint32 session")
+        if type(deadline) is not int or not 0 <= deadline <= UINT32_MASK:
+            raise ValueError("this command requires a board-tick deadline")
+        payload = struct.pack("<II", session, deadline)
+        if command in (SET_SPEED, SET_PI, SET_PWM):
+            payload += struct.pack("<ff", a, b)
+    body = struct.pack("<BBBBH", DOWNLINK_VERSION, command, len(payload), 0, sequence) + payload
+    return b"\xa5\x5a" + body + struct.pack("<H", binascii.crc_hqx(body, 0xffff))
+
+
+def decode_command(frame):
+    if len(frame) < 10 or frame[:2] != b"\xa5\x5a":
+        raise ValueError("bad compact frame")
+    version, command, length, flags, sequence = struct.unpack_from("<BBBBH", frame, 2)
+    if version != DOWNLINK_VERSION or flags != 0 or length > MAX_PAYLOAD or len(frame) != length + 10:
+        raise ValueError("bad compact header/length")
+    if binascii.crc_hqx(frame[2:-2], 0xffff) != struct.unpack_from("<H", frame, len(frame)-2)[0]:
+        raise ValueError("CRC mismatch")
+    return command, sequence, frame[8:-2]
+
+
+def _f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+MILLI_F32 = _f32(0.001)
+
+
+def _board_uptime(tick):
+    # 精确模拟固件的两次float32舍入和0.001f常数。
+    return _f32(_f32(tick) * MILLI_F32)
+
+
+@lru_cache(maxsize=64)
+def uptime_tick_bounds(seconds):
+    """二分求产生该遥测值的最早/最晚HAL tick；不把不确定度推到未来。"""
+    if not math.isfinite(seconds) or seconds < 0 or seconds > _board_uptime(UINT32_MASK):
+        raise ValueError("invalid board uptime")
+    def bound(strict):
+        low, high = 0, 1 << 32
+        while low < high:
+            middle = (low + high) // 2
+            value = _board_uptime(middle)
+            if value > seconds or (not strict and value == seconds):
+                high = middle
+            else:
+                low = middle + 1
+        return low
+    earliest, latest = bound(False), bound(True) - 1
+    if earliest > latest or earliest > UINT32_MASK or _board_uptime(earliest) != seconds:
+        raise ValueError("uptime does not match firmware float32 encoding")
+    return earliest, latest
 
 
 def _integer(v, lo, hi):
@@ -78,7 +138,7 @@ def _integer(v, lo, hi):
 def valid_telemetry(v):
     return (len(v) == 32 and v[28] == MAGIC and v[29] == VERSION
             and v[20] in (0.0, 1.0) and _integer(v[21], -1, 65535)
-            and _integer(v[22], 0, 255) and _integer(v[23], -1, 3)
+            and _integer(v[22], 0, 255) and _integer(v[23], -1, 7)
             and v[27] in (0.0, 1.0) and _integer(v[30], 0, 65535)
             and _integer(v[31], 0, 7))
 
@@ -133,75 +193,156 @@ class Telemetry:
 
 
 class C30DClient:
-    """同一串口只允许一个未完成请求；不自动重试或重使能电机。"""
-    def __init__(self, serial_port, ack_timeout=0.25):
+    """单线程调用；request等待ACK，send_speed/send_pwm不等逐包ACK。"""
+    def __init__(self, serial_port, ack_timeout=0.25, ttl_ms=DEFAULT_TTL_MS):
         if not math.isfinite(ack_timeout) or not 0.05 <= ack_timeout <= 0.4:
             raise ValueError("ack_timeout must be 0.05..0.4 seconds")
-        self.serial = serial_port
+        if type(ttl_ms) is not int or not 80 <= ttl_ms <= MAX_TTL_MS:
+            raise ValueError("ttl_ms must be integer 80..400")
+        self.serial, self.ack_timeout, self.ttl_ms = serial_port, ack_timeout, ttl_ms
         self.decoder = StreamDecoder()
-        self.ack_timeout = ack_timeout
         self.sequence = secrets.randbelow(65536)
         self.latest = None
+        self.latest_at = 0.0
+        self.session = None
+        self.may_control = False
+        self.armed = False
+        self._reset_seen = False
 
     def poll(self):
+        waiting = self.serial.in_waiting
+        if waiting <= 0:
+            return []
         packets = []
-        data = self.serial.read(min(4096, self.serial.in_waiting or 1))
-        for values in self.decoder.feed(data):
+        for values in self.decoder.feed(self.serial.read(min(4096, waiting))):
             packet = Telemetry(values)
-            self.latest = packet
+            if self.latest is not None:
+                if values[19] < self.latest.values[19]:
+                    self.session = None
+                    self.armed = False
+                    self._reset_seen = True
+                else:
+                    delta = (int(values[30])-int(self.latest.values[30])) & 0xffff
+                    if delta == 0 or delta >= 0x8000:
+                        continue
+            self.latest, self.latest_at = packet, time.monotonic()
             packets.append(packet)
         return packets
 
+    def _wait_telemetry(self):
+        end = time.monotonic()+self.ack_timeout
+        while time.monotonic() < end:
+            self.poll()
+            if self.latest is not None and time.monotonic()-self.latest_at < 0.1:
+                return
+            time.sleep(0.001)
+        raise TimeoutError("no fresh JustFloat telemetry")
+
+    def _deadline(self):
+        self.poll()
+        if self.latest is None:
+            raise TimeoutError("no board uptime; read telemetry before control")
+        low, high = uptime_tick_bounds(self.latest.values[19])
+        age_ms = (time.monotonic()-self.latest_at)*1000
+        baud = getattr(self.serial, "baudrate", 115200)
+        wire_ms = 132*10*1000/max(baud, 1)
+        # 延迟只消耗有效期，不从PC时间外推并延长板端deadline。
+        if high-low > 50 or self.ttl_ms-(high-low)-age_ms-wire_ms < 20:
+            raise TimeoutError("telemetry stale/coarse; refusing to extend a motion target")
+        return (low+self.ttl_ms) & UINT32_MASK
+
     def _next_sequence(self):
-        self.sequence = (self.sequence + 1) & 0xFFFF
+        self.sequence = (self.sequence+1) & 0xffff
         if self.latest is not None and self.sequence == self.latest.ack[0]:
-            self.sequence = (self.sequence + 1) & 0xFFFF
+            self.sequence = (self.sequence+1) & 0xffff
         return self.sequence
 
-    def request(self, command, a=0.0, b=0.0):
-        # 先取得板端锁存序号，避免新会话把遗留ACK当本次确认。
-        if self.latest is None and command != STOP:
-            deadline = time.monotonic() + self.ack_timeout
-            while self.latest is None and time.monotonic() < deadline:
-                self.poll()
-            if self.latest is None:
-                raise TimeoutError("no JustFloat telemetry (check port/baud/firmware)")
-        sequence = self._next_sequence()
-        frame = build_command(command, sequence, a, b)
-        count = self.serial.write(frame)
-        if count != len(frame):
+    def _write(self, frame):
+        if self.serial.write(frame) != len(frame):
             raise IOError("incomplete serial write")
-        deadline = time.monotonic() + self.ack_timeout
-        while time.monotonic() < deadline:
+
+    def _wait_ack(self, sequence, command):
+        end = time.monotonic()+self.ack_timeout
+        while time.monotonic() < end:
             for packet in self.poll():
                 seq, cmd, status = packet.ack
-                if seq == sequence and cmd == command and status >= 0:
+                if (seq, cmd) == (sequence, command) and status >= 0:
                     if status != 0:
-                        raise RuntimeError("command rejected: " + STATUS_NAMES.get(status, str(status)))
+                        raise RuntimeError("command rejected: "+STATUS_NAMES.get(status, str(status)))
                     return packet
-        raise TimeoutError("ACK timed out; command may have arrived, no automatic retry")
+            time.sleep(0.001)
+        raise TimeoutError("ACK timed out; command may have arrived; no automatic retry/RUN")
+
+    def request(self, command, a=0.0, b=0.0):
+        if command == OPEN_SESSION:
+            return self.open_session()
+        if command in (RUN, SET_SPEED, SET_PWM, SET_PI) and self.session is None:
+            raise RuntimeError("no session; call open_session/arm explicitly")
+        if command != STOP:
+            self._wait_telemetry()
+        seq = self._next_sequence()
+        deadline = self._deadline() if command in (RUN, SET_SPEED, SET_PWM, SET_PI) else None
+        frame = build_command(command, seq, a, b, session=self.session, deadline=deadline)
+        self._write(frame)
+        if command == STOP:
+            self.session = None
+            self.armed = False
+            self.may_control = False
+        return self._wait_ack(seq, command)
+
+    def open_session(self):
+        if self.session is not None:
+            raise RuntimeError("session already open; stop before opening another")
+        self._wait_telemetry()
+        # HELLO ACK确认当前固件接收v2帧；上行版本仍为1。
+        self.request(HELLO)
+        sid = secrets.randbelow(UINT32_MASK)+1
+        seq = self._next_sequence()
+        self._write(build_command(OPEN_SESSION, seq, session=sid, deadline=self._deadline()))
+        packet = self._wait_ack(seq, OPEN_SESSION)
+        self.session, self.may_control, self._reset_seen = sid, True, False
+        return packet
 
     def arm(self):
-        return self.request(RUN)
+        if self.session is None:
+            self.open_session()
+        packet = self.request(RUN)
+        self.armed = True
+        return packet
 
     def set_speed(self, a, b):
         return self.request(SET_SPEED, a, b)
 
     def set_pwm(self, a, b):
-        """设置双轮正向PWM：float 0..1000，500.5=50.05%；需先arm并周期刷新。"""
         return self.request(SET_PWM, a, b)
+
+    def send_target(self, command, a, b):
+        if command not in (SET_SPEED, SET_PWM):
+            raise ValueError("stream only supports speed/PWM")
+        self.poll()
+        if self.session is None or not self.armed or self._reset_seen:
+            raise RuntimeError("not armed/reconnected; explicit arm required")
+        seq = self._next_sequence()
+        self._write(build_command(command, seq, a, b, session=self.session, deadline=self._deadline()))
+        return seq
+
+    def send_speed(self, a, b):
+        return self.send_target(SET_SPEED, a, b)
+
+    def send_pwm(self, a, b):
+        return self.send_target(SET_PWM, a, b)
 
     def stop(self):
         return self.request(STOP)
 
     def stop_best_effort(self):
-        # 不等待遥测，失联/异常退出时仍尝试发STOP；真正保障是板端500ms看门狗。
-        frame = build_command(STOP, self._next_sequence())
+        self.session = None
+        self.armed = self.may_control = False
         try:
-            self.serial.write(frame)
+            self._write(build_command(STOP, self._next_sequence()))
+            return True
         except Exception:
             return False
-        return True
 
 
 def print_packet(packet):
@@ -213,33 +354,34 @@ def print_packet(packet):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="C30D / VOFA+ JustFloat 双串口调试",
-        epilog="speed/pwm：先RUN一次、周期设值、结束STOP。pwm A B为0.0..1000.0浮点千分比；500.5=50.05%，1000=100%。")
-    parser.add_argument("--port", help="Windows COM7 / Ubuntu /dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=921600, help="USART3=921600，USART2=115200")
-    parser.add_argument("--hex", action="store_true", help="只打印可粘贴到VOFA Hex发送框的命令，不连接串口")
-    parser.add_argument("--sequence", type=int, default=1, help="Hex命令序号")
-    parser.add_argument("--duration", type=float, default=5.0, help="speed/pwm持续秒数，结束发送STOP")
-    parser.add_argument("--period", type=float, default=0.1, help="speed/pwm刷新周期0.05..0.2秒")
+    parser = argparse.ArgumentParser(description="C30D二进制v2下行 / 32通道JustFloat上行")
+    parser.add_argument("--port", help="COM7 / /dev/ttyUSB0")
+    parser.add_argument("--baud", type=int, default=921600)
+    parser.add_argument("--hex", action="store_true", help="离线组帧；运动帧需要真实会话和板端deadline")
+    parser.add_argument("--sequence", type=int, default=1)
+    parser.add_argument("--session", type=lambda x: int(x, 0))
+    parser.add_argument("--deadline", type=lambda x: int(x, 0), help="板端HAL tick绝对毫秒")
+    parser.add_argument("--ttl", type=int, default=DEFAULT_TTL_MS)
+    parser.add_argument("--duration", type=float, default=5.0)
+    parser.add_argument("--period", type=float, default=0.05, help="目标刷新周期0.005..0.1秒")
     parser.add_argument("command", choices=[*COMMANDS, "stream", "ports"])
     parser.add_argument("a", nargs="?", type=float)
     parser.add_argument("b", nargs="?", type=float)
     args = parser.parse_args(argv)
     if args.command in ("speed", "pi", "pwm") and (args.a is None or args.b is None):
-        parser.error("speed/PI/pwm需要两个数值参数")
+        parser.error("speed/pi/pwm需要两个数值")
     a = 0.0 if args.a is None else args.a
     b = 0.0 if args.b is None else args.b
     try:
-        if args.command in COMMANDS:
-            frame = build_command(COMMANDS[args.command], args.sequence, a, b)
         if args.hex:
             if args.command not in COMMANDS:
-                parser.error("--hex只用于命令")
-            print(frame.hex(" ").upper())
+                parser.error("--hex仅用于下行命令")
+            print(build_command(COMMANDS[args.command], args.sequence, a, b,
+                                session=args.session, deadline=args.deadline).hex(" ").upper())
             return 0
-        if not (math.isfinite(args.duration) and args.duration > 0
-                and math.isfinite(args.period) and 0.05 <= args.period <= 0.2):
-            parser.error("duration必须>0，period必须在0.05..0.2秒")
+        if not (math.isfinite(args.duration) and args.duration > 0 and
+                math.isfinite(args.period) and 0.005 <= args.period <= 0.1):
+            parser.error("duration>0，period在0.005..0.1秒")
         import serial
         if args.command == "ports":
             from serial.tools import list_ports
@@ -247,33 +389,44 @@ def main(argv=None):
                 print(port.device, port.description)
             return 0
         if not args.port:
-            parser.error("请指定--port；--hex和ports不需要串口")
-        with serial.Serial(args.port, args.baud, timeout=0.02, write_timeout=0.2) as ser:
+            parser.error("请指定--port")
+        with serial.Serial(args.port, args.baud, timeout=0, write_timeout=0.1) as ser:
             ser.reset_input_buffer()
-            client = C30DClient(ser)
-            if args.command == "stream":
-                while True:
-                    for packet in client.poll():
-                        print_packet(packet)
-            elif args.command in ("speed", "pwm"):
-                try:
+            ser.reset_output_buffer()
+            client = C30DClient(ser, ttl_ms=args.ttl)
+            try:
+                if args.command == "stream":
+                    while True:
+                        for packet in client.poll():
+                            print_packet(packet)
+                        time.sleep(0.002)
+                elif args.command in ("speed", "pwm"):
                     client.arm()
-                    set_output = client.set_speed if args.command == "speed" else client.set_pwm
-                    end = time.monotonic() + args.duration
+                    send = client.send_speed if args.command == "speed" else client.send_pwm
+                    end, next_print = time.monotonic()+args.duration, 0.0
                     while time.monotonic() < end:
-                        start = time.monotonic()
-                        print_packet(set_output(a, b))
-                        time.sleep(max(0.0, args.period - (time.monotonic() - start)))
+                        begin = time.monotonic()
+                        send(a, b)
+                        if client.latest and client.latest.ack[2] > 0:
+                            raise RuntimeError("board rejected streamed command: "+str(client.latest.ack))
+                        if begin >= next_print and client.latest:
+                            print_packet(client.latest)
+                            next_print = begin+0.2
+                        time.sleep(max(0.0, args.period-(time.monotonic()-begin)))
                     print_packet(client.stop())
-                finally:
+                elif args.command == "run":
+                    print_packet(client.arm())
+                    print("RUN只使能零目标；单独CLI退出后会STOP。持续运动请使用speed/pwm。")
+                elif args.command == "open":
+                    print_packet(client.open_session())
+                elif args.command == "pi":
+                    client.open_session()
+                    print_packet(client.request(SET_PI, a, b))
+                else:
+                    print_packet(client.request(COMMANDS[args.command], a, b))
+            finally:
+                if client.may_control or args.command == "stop":
                     client.stop_best_effort()
-            elif args.command == "stop":
-                try:
-                    print_packet(client.stop())
-                finally:
-                    client.stop_best_effort()
-            else:
-                print_packet(client.request(COMMANDS[args.command], a, b))
         return 0
     except KeyboardInterrupt:
         return 130

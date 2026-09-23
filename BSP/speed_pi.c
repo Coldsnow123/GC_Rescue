@@ -7,6 +7,7 @@ static volatile uint8_t enabled, timed_out;
 static volatile uint8_t pwm_mode;
 static volatile float pwm_target_a, pwm_target_b;
 static volatile uint32_t last_command_tick;
+static volatile uint32_t target_deadline_tick;
 
 static uint32_t Lock(void)
 {
@@ -17,6 +18,16 @@ static uint32_t Lock(void)
 static void Unlock(uint32_t mask)
 {
     if (mask == 0U) { __enable_irq(); }
+}
+static uint8_t ExpiredAt(uint32_t now)
+{
+    return enabled && ((uint32_t)(now-last_command_tick)>=SPEED_PI_COMMAND_TIMEOUT_MS ||
+                       (int32_t)(now-target_deadline_tick)>=0);
+}
+static uint8_t ValidDeadline(uint32_t deadline,uint32_t now)
+{
+    int32_t remaining=(int32_t)(deadline-now);
+    return remaining>0 && remaining<=400;
 }
 static void ResetOutput(void)
 {
@@ -47,6 +58,7 @@ void SpeedPI_ControlInit(void)
     SpeedPI_Init(&speed_pi_b,3.0f,0.5f,SPEED_PI_OUTPUT_LIMIT);
     ResetOutput();
     enabled=0U; timed_out=0U; last_command_tick=HAL_GetTick();
+    target_deadline_tick=last_command_tick+SPEED_PI_COMMAND_TIMEOUT_MS;
 }
 /* RUN/STOP 均清除旧目标和积分；STOP 后 TIM4 不会重新产生 PWM。 */
 void SpeedPI_SetEnabled(uint8_t value)
@@ -57,50 +69,51 @@ void SpeedPI_SetEnabled(uint8_t value)
     motor_stop();
     timed_out=0U;
     last_command_tick=HAL_GetTick();
+    target_deadline_tick=last_command_tick+SPEED_PI_COMMAND_TIMEOUT_MS;
     enabled=value ? 1U : 0U;
     Unlock(mask);
+}
+void SpeedPI_DisarmTimeout(void)
+{
+    uint32_t mask=Lock();
+    enabled=0U;timed_out=1U;ResetOutput();motor_stop();Unlock(mask);
+}
+uint8_t SpeedPI_CommandExpired(void) { return ExpiredAt(HAL_GetTick()); }
+uint8_t SpeedPI_TryEnableUntil(uint32_t deadline)
+{
+    uint32_t mask=Lock(),now=HAL_GetTick();
+    uint8_t accepted=0U;
+    if(!enabled && ValidDeadline(deadline,now)) {
+        ResetOutput();motor_stop();timed_out=0U;
+        last_command_tick=now;target_deadline_tick=deadline;enabled=1U;accepted=1U;
+    }
+    Unlock(mask);return accepted;
 }
 uint8_t SpeedPI_IsEnabled(void) { return enabled; }
 uint8_t SpeedPI_HasTimedOut(void) { return timed_out; }
 uint8_t SpeedPI_IsPwmMode(void) { return pwm_mode; }
-uint8_t SpeedPI_TrySetTarget(float a, float b)
+static uint8_t SetUntil(float a,float b,uint32_t deadline,uint8_t pwm,uint8_t bounded)
 {
-    uint32_t mask;
+    uint32_t mask,now;
     uint8_t accepted=0U;
-    if (!isfinite(a) || !isfinite(b)) { return 0U; }
-    mask=Lock();
-    if (enabled) {
-        if (pwm_mode) {
-            ResetOutput();
-            motor_stop();
-        }
-        speed_target_a_rpm=a; speed_target_b_rpm=b;
-        last_command_tick=HAL_GetTick();
+    if(!isfinite(a)||!isfinite(b) ||
+       (pwm && (a<0.0f||a>MOTOR_DUTY_MAX||b<0.0f||b>MOTOR_DUTY_MAX))) {return 0U;}
+    mask=Lock();now=HAL_GetTick();
+    if(ExpiredAt(now)) {enabled=0U;timed_out=1U;ResetOutput();motor_stop();}
+    if(enabled && (!bounded || ValidDeadline(deadline,now))) {
+        if(pwm_mode!=pwm) {ResetOutput();motor_stop();pwm_mode=pwm;}
+        if(pwm) {pwm_target_a=a;pwm_target_b=b;}
+        else {speed_target_a_rpm=a;speed_target_b_rpm=b;}
+        last_command_tick=now;
+        target_deadline_tick=bounded ? deadline : now+SPEED_PI_COMMAND_TIMEOUT_MS;
         accepted=1U;
     }
-    Unlock(mask);
-    return accepted;
+    Unlock(mask);return accepted;
 }
-uint8_t SpeedPI_TrySetPwm(float a, float b)
-{
-    uint32_t mask;
-    uint8_t accepted=0U;
-    if (!isfinite(a) || !isfinite(b) || a < 0.0f || a > MOTOR_DUTY_MAX ||
-        b < 0.0f || b > MOTOR_DUTY_MAX) { return 0U; }
-    mask=Lock();
-    if (enabled) {
-        if (!pwm_mode) {
-            ResetOutput();
-            motor_stop();
-            pwm_mode=1U;
-        }
-        pwm_target_a=a; pwm_target_b=b;
-        last_command_tick=HAL_GetTick();
-        accepted=1U;
-    }
-    Unlock(mask);
-    return accepted;
-}
+uint8_t SpeedPI_TrySetTarget(float a,float b) {return SetUntil(a,b,0U,0U,0U);}
+uint8_t SpeedPI_TrySetPwm(float a,float b) {return SetUntil(a,b,0U,1U,0U);}
+uint8_t SpeedPI_TrySetTargetUntil(float a,float b,uint32_t deadline) {return SetUntil(a,b,deadline,0U,1U);}
+uint8_t SpeedPI_TrySetPwmUntil(float a,float b,uint32_t deadline) {return SetUntil(a,b,deadline,1U,1U);}
 void SpeedPI_SetTarget(float a, float b) { (void)SpeedPI_TrySetTarget(a,b); }
 void SpeedPI_GetTarget(float *a, float *b)
 {
@@ -122,7 +135,7 @@ void SpeedPI_SetGains(float kp, float ki)
 void SpeedPI_ControlTick(void)
 {
     Encoder_update();
-    if (enabled && (uint32_t)(HAL_GetTick()-last_command_tick)>=SPEED_PI_COMMAND_TIMEOUT_MS) {
+    if (ExpiredAt(HAL_GetTick())) {
         enabled=0U; timed_out=1U;
         ResetOutput();
     }
