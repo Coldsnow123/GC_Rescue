@@ -1,0 +1,51 @@
+#include "scheduler.h"
+
+#include "imu.h"
+#include "filter.h"
+#include "inertial_nav.h"
+#include "buzzer.h"
+#include "main.h"
+#include "uart_app.h"
+
+uint8_t task_num;
+
+typedef struct {
+    void (*task_func)(void);
+    uint32_t rate_ms;
+    uint32_t last_run;
+} task_t;
+
+static void ImuTask_Update(void)
+{
+    if (IMU_Update() != 0U) {
+        InertialNav_Update(imu.ax, imu.ay, imu.az,
+                           imu.gx, imu.gy, imu.gz,
+                           ComplementaryFilter_GetPitch(), imu.roll,
+                           IMU_UPDATE_PERIOD_S);
+    }
+}
+
+static task_t scheduler_task[] = {
+    {ImuTask_Update, 5, 0},
+    {UartApp_Process, 1, 0},
+    {buzzer_task,20,0}
+};
+
+void scheduler_init(void)
+{
+    task_num = (uint8_t)(sizeof(scheduler_task) / sizeof(scheduler_task[0]));
+}
+
+void scheduler_run(void)
+{
+    uint8_t i;
+    uint32_t now_time = HAL_GetTick();
+    for (i = 0U; i < task_num; i++) 
+    {
+        if ((uint32_t)(now_time - scheduler_task[i].last_run) >= scheduler_task[i].rate_ms) 
+        {
+            scheduler_task[i].last_run = now_time;
+            scheduler_task[i].task_func();
+        }
+    }
+}

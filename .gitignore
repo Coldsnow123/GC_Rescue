@@ -1,0 +1,5 @@
+build
+compile_check
+mx.scratch
+__pycache__/
+!.settings
