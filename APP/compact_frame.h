@@ -20,6 +20,7 @@ uint16_t Compact_Crc16(const uint8_t *data, uint16_t length);
 uint16_t Compact_Encode(const Compact_Frame *frame, uint8_t *out);
 void Compact_Init(Compact_Parser *parser);
 uint8_t Compact_Push(Compact_Parser *parser, uint8_t byte, uint32_t now, Compact_Frame *frame);
+uint8_t Compact_Next(Compact_Parser *parser, uint32_t now, Compact_Frame *frame);
 void Compact_Expire(Compact_Parser *parser, uint32_t now);
 uint32_t Compact_ReadU32(const uint8_t *data);
 void Compact_WriteU32(uint8_t *data, uint32_t value);

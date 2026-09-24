@@ -29,7 +29,11 @@ static uint32_t telemetry_tick;
 static uint16_t telemetry_sequence;
 /* 单一运动控制权；协议主循环是唯一写者。TIM4独立管理到期停机。 */
 static int8_t owner=-1;
-static uint32_t session,claim_deadline,retired_session[2];
+static uint32_t session,claim_deadline;
+#define SESSION_HISTORY_SIZE 16U
+typedef struct { uint32_t id,until; } SessionHistory;
+static SessionHistory history[SESSION_HISTORY_SIZE];
+static uint8_t session_slot;
 static uint8_t was_armed;
 static Compact_Frame last_applied;
 
@@ -39,7 +43,8 @@ static UART_HandleTypeDef *PortHandle(uint8_t port)
 }
 static void RetireSession(void)
 {
-    if(owner>=0) { retired_session[(uint8_t)owner]=session; }
+    /* OPEN时就占住记录；停机后保留整个最大有效期窗口，满表时拒绝OPEN。 */
+    if(owner>=0) { history[session_slot].until=HAL_GetTick()+PROTOCOL_TARGET_TTL_MAX_MS; }
     owner=-1; session=0U; was_armed=0U;
     memset(&last_applied,0,sizeof(last_applied));
 }
@@ -53,7 +58,7 @@ void Protocol_Init(void)
 {
     uint8_t p;
     memset(ports,0,sizeof(ports));
-    memset(retired_session,0,sizeof(retired_session));
+    memset(history,0,sizeof(history));session_slot=0U;
     owner=-1;session=0U;was_armed=0U;
     memset(&last_applied,0,sizeof(last_applied));
     for(p=0U;p<2U;++p) {
@@ -113,12 +118,21 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
     remaining=(int32_t)(deadline-HAL_GetTick());
     if(remaining<=0 || remaining>(int32_t)PROTOCOL_TARGET_TTL_MAX_MS) {return PROTO_STATUS_EXPIRED;}
     if(f->command==PROTO_CMD_OPEN_SESSION) {
+        unsigned i;
+        int free_slot=-1;
         if(owner>=0) {
             if(owner==(int8_t)port && sid==session && SameFrame(f,&last_applied)) {return PROTO_STATUS_OK;}
             return PROTO_STATUS_BUSY;
         }
         if(SpeedPI_IsEnabled()) {return PROTO_STATUS_BUSY;}
-        if(sid==retired_session[0] || sid==retired_session[1]) {return PROTO_STATUS_BAD_SESSION;}
+        for(i=0U;i<SESSION_HISTORY_SIZE;++i) {
+            if(history[i].id && (int32_t)(HAL_GetTick()-history[i].until)>=0) {history[i].id=0U;}
+            if(history[i].id==sid) {return PROTO_STATUS_BAD_SESSION;}
+            if(!history[i].id && free_slot<0) {free_slot=(int)i;}
+        }
+        if(free_slot<0) {return PROTO_STATUS_BUSY;}
+        session_slot=(uint8_t)free_slot;
+        history[session_slot].id=sid;history[session_slot].until=deadline;
         owner=(int8_t)port;session=sid;claim_deadline=deadline;was_armed=0U;last_applied=*f;
         return PROTO_STATUS_OK;
     }
@@ -227,8 +241,11 @@ void Protocol_Process(void)
             Compact_Init(&s->parser);
         }
         Compact_Expire(&s->parser,HAL_GetTick());
+        while(!s->fault && Compact_Next(&s->parser,HAL_GetTick(),&command)) {HandleCommand(port,&command);}
         while(budget-- > 0U && !s->fault && ReadByte(s,&byte)) {
             if(Compact_Push(&s->parser,byte,HAL_GetTick(),&command)) {HandleCommand(port,&command);}
+            /* 坏帧重同步可能一次恢复多条帧，不等待下一个字节才处理尾帧。 */
+            while(!s->fault && Compact_Next(&s->parser,HAL_GetTick(),&command)) {HandleCommand(port,&command);}
         }
     }
     if((uint32_t)(HAL_GetTick()-telemetry_tick)>=PROTOCOL_TELEM_PERIOD_MS) {

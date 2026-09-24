@@ -172,6 +172,35 @@ class ProtocolTests(unittest.TestCase):
         with mock.patch.object(h.time,'monotonic',return_value=received+5):client.poll()
         self.assertEqual(client.latest_at,received)
 
+    def test_second_poll_reboot_cannot_send_old_session(self):
+        serial=FakeSerial();client=h.C30DClient(serial);client.arm()
+        original=client.poll
+        polls=[0]
+        def poll():
+            polls[0]+=1
+            if polls[0]==2:
+                serial.data.extend(telemetry(sample=0,tick=0))
+            return original()
+        count=len(serial.writes)
+        with mock.patch.object(client,'poll',side_effect=poll):
+            with self.assertRaises(RuntimeError):client.send_pwm(20,20)
+        self.assertEqual(count,len(serial.writes))
+
+    def test_negative_ack_or_disarm_stops_stream(self):
+        for armed,status in ((0,0),(1,5)):
+            serial=FakeSerial();client=h.C30DClient(serial);client.arm()
+            serial.data.extend(telemetry(seq=4,cmd=h.SET_PWM,status=status,sample=4,armed=armed))
+            count=len(serial.writes)
+            with self.assertRaises(RuntimeError):client.send_pwm(20,20)
+            self.assertEqual(count,len(serial.writes))
+
+    def test_cancel_during_ack_and_stop_remains_available(self):
+        serial=FakeSerial(reply=False);client=h.C30DClient(serial)
+        client.cancelled=lambda:True
+        with self.assertRaises(InterruptedError):client.request(h.HELLO)
+        self.assertTrue(client.stop_best_effort())
+        self.assertEqual([h.decode_command(f)[0] for f in serial.writes],[h.STOP])
+
     def test_hex_cli_requires_session_and_clock_for_motion(self):
         out=io.StringIO()
         with contextlib.redirect_stdout(out):self.assertEqual(h.main(['--hex','stop']),0)

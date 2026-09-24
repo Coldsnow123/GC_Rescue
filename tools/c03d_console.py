@@ -1,0 +1,446 @@
+"""上位机串口工作线程与离线演示；不依赖Qt，便于单独测试。"""
+from collections import deque
+import csv
+from datetime import datetime, timezone
+import math
+from pathlib import Path
+import queue
+import struct
+import threading
+import time
+
+import c03d_host as h
+
+
+class DemoSerial:
+    """仅用于界面演示的简化底盘；收发仍经过真实协议编解码，不代表物理模型。"""
+    def __init__(self, baudrate=921600):
+        self.baudrate = baudrate
+        self.started = time.monotonic()
+        self.data = bytearray()
+        self.sample = 0
+        self.last_sample = 0.0
+        self.armed = False
+        self.session = None
+        self.deadline = 0
+        self.mode = "speed"
+        self.target = [0.0, 0.0]
+        self.rpm = [0.0, 0.0]
+        self.ack = [-1, 0, -1]
+        self.timeout = False
+        self.closed = False
+        self.silent = False
+        self.writes = deque(maxlen=1000)
+
+    def tick(self):
+        return int((time.monotonic() - self.started) * 1000) & h.UINT32_MASK
+
+    def _sample(self):
+        now = time.monotonic()
+        if now - self.last_sample < .02 or self.silent:
+            return
+        self.last_sample = now
+        tick = self.tick()
+        if self.session and tick >= self.deadline:
+            self.armed = False
+            self.session = None
+            self.target = [0.0, 0.0]
+            self.timeout = True
+        for i in range(2):
+            desired = self.target[i] * .08 if self.mode == "pwm" else self.target[i]
+            self.rpm[i] += .16 * ((desired if self.armed else 0) - self.rpm[i])
+        t = tick * .001
+        v = [0.0] * 32
+        v[:2] = self.rpm
+        v[2:4] = self.target if self.mode == "speed" else [0.0, 0.0]
+        v[4:7] = [.004 * math.sin(t), .003 * math.cos(t), 1.0]
+        v[7:10] = [.05 * math.cos(t), .04 * math.sin(t), .2 * math.sin(t/3)]
+        v[10:13] = [.5 * math.sin(t), .3 * math.cos(t), .6 * math.sin(t/3)]
+        v[13:19] = [.2 * math.sin(t/5), .1 * math.cos(t/5), .04 * math.cos(t/5),
+                     -.02 * math.sin(t/5), v[12], v[9]]
+        v[19:24] = [h._board_uptime(tick), int(self.armed), *self.ack]
+        v[27:32] = [1 if self.baudrate == 921600 else 0, 3030, 1,
+                     self.sample, (4 if self.mode == "pwm" else 0) | (2 if self.timeout else 0)]
+        self.sample = (self.sample + 1) & 65535
+        self.data.extend(h.encode_channels(v))
+
+    @property
+    def in_waiting(self):
+        if self.closed:
+            raise OSError("demo transport closed")
+        self._sample()
+        return len(self.data)
+
+    def read(self, n):
+        data = bytes(self.data[:n])
+        del self.data[:n]
+        return data
+
+    def write(self, frame):
+        if self.closed:
+            raise OSError("demo transport closed")
+        self.writes.append(frame)
+        cmd, seq, payload = h.decode_command(frame)
+        self._sample()
+        status = 0
+        if cmd == h.STOP:
+            self.armed, self.session, self.target = False, None, [0.0, 0.0]
+        elif payload:
+            sid, deadline = struct.unpack_from("<II", payload)
+            if not 0 < deadline - self.tick() <= h.MAX_TTL_MS:
+                status = 5
+            elif cmd == h.OPEN_SESSION:
+                if self.session:
+                    status = 7
+                else:
+                    self.session, self.deadline = sid, deadline
+            elif sid != self.session:
+                status = 4
+            elif cmd == h.RUN:
+                self.armed, self.deadline, self.timeout = True, deadline, False
+            elif cmd in (h.SET_SPEED, h.SET_PWM):
+                if not self.armed:
+                    status = 2
+                else:
+                    self.target = list(struct.unpack_from("<ff", payload, 8))
+                    self.mode = "pwm" if cmd == h.SET_PWM else "speed"
+                    self.deadline = deadline
+        self.ack = [seq, cmd, status]
+        return len(frame)
+
+    def reset_input_buffer(self):
+        self.data.clear()
+
+    def reset_output_buffer(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class LoggedSerial:
+    """所有串口访问由一个工作线程完成；记录有限长度的发送诊断。"""
+    def __init__(self, serial, engine):
+        self.raw, self.engine = serial, engine
+        self.baudrate = serial.baudrate
+
+    @property
+    def in_waiting(self):
+        return self.raw.in_waiting
+
+    def read(self, n):
+        data = self.raw.read(n)
+        self.engine.rx_bytes += len(data)
+        return data
+
+    def write(self, frame):
+        n = self.raw.write(frame)
+        self.engine.tx_bytes += n
+        self.engine.tx_frames += 1
+        self.engine.last_tx = frame.hex(" ").upper()
+        return n
+
+
+class ConsoleEngine:
+    """工作线程拥有客户端；UI仅投递任务、续租心跳、取有界快照。
+
+    STOP独立事件优先处理并使之前排队任务失效，不因GUI事件积压再次RUN。
+    """
+    UI_LEASE = .30
+
+    def __init__(self, serial_factory=None):
+        self.serial_factory = serial_factory
+        self.commands = queue.Queue(maxsize=32)
+        self.stop_event = threading.Event()
+        self.close_event = threading.Event()
+        self.shutdown = threading.Event()
+        self.lock = threading.Lock()
+        self.ui_beat = time.monotonic()
+        self.generation = 0
+        self.output = queue.Queue(maxsize=2)
+        self.messages = deque(maxlen=80)
+        self.samples = deque(maxlen=300)
+        self.thread = None
+        self.serial = self.client = None
+        self.motion = None
+        self.state = "未连接"
+        self.error = ""
+        self.endpoint = ""
+        self.demo = False
+        self.latest = None
+        self.rx_frames = self.rx_bytes = self.tx_frames = self.tx_bytes = 0
+        self.sample_gaps = 0
+        self.last_sample = None
+        self.last_tx = ""
+        self.connected_at = time.monotonic()
+        self.next_target = self.last_publish = 0.0
+        self.csv_file = self.csv_writer = None
+        self.record_path = ""
+        self.record_rows = 0
+        self.last_flush = 0.0
+
+    def start(self):
+        self.thread = threading.Thread(target=self.run, name="C03D-serial", daemon=True)
+        self.thread.start()
+
+    def heartbeat(self):
+        with self.lock:
+            self.ui_beat = time.monotonic()
+
+    def _cancelled(self):
+        with self.lock:
+            stale = time.monotonic() - self.ui_beat > self.UI_LEASE
+        return stale or self.stop_event.is_set() or self.close_event.is_set() or self.shutdown.is_set()
+
+    def post(self, action, **args):
+        with self.lock:
+            generation = self.generation
+        try:
+            self.commands.put_nowait((generation, action, args))
+        except queue.Full:
+            self.emergency_stop()
+            raise RuntimeError("操作队列已满，已请求停车")
+
+    def emergency_stop(self):
+        with self.lock:
+            self.generation += 1
+        self.stop_event.set()
+
+    def disconnect(self):
+        with self.lock:
+            self.generation += 1
+        self.close_event.set()
+
+    def close(self):
+        self.shutdown.set()
+        if self.thread:
+            self.thread.join(timeout=1.5)
+            return not self.thread.is_alive()
+        return True
+
+    def log(self, message):
+        self.messages.append((datetime.now().strftime("%H:%M:%S"), message))
+
+    def _receive(self, packet):
+        now = time.monotonic()
+        if self.last_sample is not None:
+            delta = (int(packet.values[30]) - self.last_sample) & 65535
+            if 1 < delta < 32768:
+                self.sample_gaps += delta - 1
+        self.last_sample = int(packet.values[30])
+        self.latest = packet
+        self.rx_frames += 1
+        self.samples.append((now, packet.values))
+        if self.csv_writer:
+            self.csv_writer.writerow([datetime.now(timezone.utc).isoformat(), f"{now:.6f}", *packet.values])
+            self.record_rows += 1
+            if now - self.last_flush > 1:
+                self.csv_file.flush()
+                self.last_flush = now
+
+    def _stop(self, reason, explicit=False):
+        owned = bool(self.client and self.client.may_control)
+        self.motion = None
+        sent = self.client.stop_best_effort() if self.client and (owned or explicit) else False
+        self.state = "停车已发送，等待反馈" if sent else ("已连接 · 监视" if self.client else "未连接")
+        self.log(reason + ("；已发STOP" if sent else ""))
+
+    def _record_stop(self):
+        if self.csv_file:
+            self.csv_file.close()
+            self.csv_file = self.csv_writer = None
+            self.log(f"记录结束：{self.record_rows}帧")
+        self.record_path = ""
+
+    def _disconnect(self):
+        self._stop("断开连接")
+        self._record_stop()
+        if self.serial:
+            self.serial.close()
+        self.serial = self.client = self.motion = None
+        self.latest = None
+        self.state, self.endpoint = "未连接", ""
+
+    def _action(self, action, args):
+        if action == "connect":
+            if self.client:
+                raise RuntimeError("请先断开当前端口")
+            self.demo = bool(args.get("demo"))
+            baud, ttl = int(args["baud"]), int(args["ttl"])
+            if not 80 <= ttl <= 400 or baud not in (115200, 230400, 460800, 921600):
+                raise ValueError("串口参数或TTL无效")
+            if self.demo:
+                self.serial = DemoSerial(baud)
+            elif self.serial_factory:
+                self.serial = self.serial_factory(args["port"], baud)
+            else:
+                import serial
+                self.serial = serial.Serial(args["port"], baud, timeout=0, write_timeout=.05)
+            self.serial.reset_input_buffer()
+            self.serial.reset_output_buffer()
+            self.client = h.C30DClient(LoggedSerial(self.serial, self), ttl_ms=ttl,
+                                       telemetry_callback=self._receive)
+            self.client.cancelled = self._cancelled
+            self.rx_frames = self.rx_bytes = self.tx_frames = self.tx_bytes = 0
+            self.sample_gaps, self.last_sample = 0, None
+            self.samples.clear()
+            self.connected_at = time.monotonic()
+            self.endpoint = "离线演示（模拟数据）" if self.demo else args["port"]
+            self.state, self.error = "串口已打开 · 等待遥测", ""
+            self.log(f"{self.endpoint} / {baud} / TTL {ttl}ms；未使能电机")
+            return
+        if action == "record_stop":
+            self._record_stop()
+            return
+        if not self.client:
+            raise RuntimeError("请先连接串口或进入离线演示")
+        if action in ("start", "apply"):
+            cmd = args["command"]
+            if cmd not in (h.SET_SPEED, h.SET_PWM):
+                raise ValueError("仅支持速度或PWM")
+            h.build_command(cmd, 1, args["a"], args["b"], session=1, deadline=1)
+            period, duration = float(args["period"]), float(args["duration"])
+            if not math.isfinite(duration) or not 0 <= duration <= 3600:
+                raise ValueError("持续时间必须在0..3600秒")
+            if not math.isfinite(period) or not .005 <= period <= .1:
+                raise ValueError("刷新周期必须在5..100ms")
+            if action == "start":
+                if self.motion or self.client.armed:
+                    raise RuntimeError("正在控制，请使用应用目标")
+                self.client.arm()
+                self.error = ""
+            elif not self.motion:
+                raise RuntimeError("当前未在控制；请显式使能并开始")
+            self.client.send_target(cmd, args["a"], args["b"])
+            self.motion = dict(args, period=period, end=time.monotonic()+duration if duration else None)
+            self.next_target = time.monotonic()+period
+            self.state = "控制中 · PWM" if cmd == h.SET_PWM else "控制中 · 速度环"
+            self.log(f"{'开始' if action == 'start' else '更新'}目标 A={args['a']:g}, B={args['b']:g}")
+        elif action == "pi":
+            opened = self.client.session is None
+            try:
+                if opened:
+                    self.client.open_session()
+                self.client.request(h.SET_PI, args["kp"], args["ki"])
+                self.log(f"PI设置ACK成功：Kp={args['kp']:g}, Ki={args['ki']:g}（仅RAM）")
+            finally:
+                if opened and self.client.may_control:
+                    self._stop("释放调参会话")
+        elif action in ("hello", "status"):
+            packet = self.client.request(h.HELLO if action == "hello" else h.GET_STATUS)
+            self.log(f"{action.upper()} ACK {packet.ack}")
+        elif action == "record":
+            if self.csv_file:
+                raise RuntimeError("正在记录")
+            path = Path(args["path"])
+            # x模式避免覆盖已有实测记录；文件选择器由用户决定目录。
+            self.csv_file = path.open("x", encoding="utf-8-sig", newline="")
+            self.csv_writer = csv.writer(self.csv_file)
+            self.csv_writer.writerow(["host_utc", "host_monotonic_s", *h.CHANNEL_NAMES])
+            self.record_path, self.record_rows = str(path), 0
+            self.log("开始CSV记录："+str(path))
+        else:
+            raise ValueError("未知界面操作")
+
+    def step(self):
+        if self.close_event.is_set():
+            try:
+                self._disconnect()
+            finally:
+                self.close_event.clear()
+        if self.stop_event.is_set():
+            try:
+                self._stop("人工停车", explicit=True)
+            finally:
+                self.stop_event.clear()
+        if self.client and self._cancelled() and self.client.may_control:
+            self._stop("界面心跳超时，已撤销控制")
+            with self.lock:
+                self.generation += 1
+        try:
+            generation, action, args = self.commands.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            with self.lock:
+                current = self.generation
+            if generation == current and not self._cancelled():
+                self._action(action, args)
+        if not self.client:
+            return
+        self.client.poll()
+        now = time.monotonic()
+        age = now-self.client.latest_at if self.client.latest else float("inf")
+        if self.motion:
+            if not self.client.armed or age > .2 or self.client._reset_seen:
+                self._stop("反馈失效/下位机锁止，需手动重新使能")
+                self.error = "运动已停止：检查反馈、ACK和连接"
+            elif self.motion["end"] and now >= self.motion["end"]:
+                self._stop("设定时长结束")
+            elif now >= self.next_target:
+                self.client.send_target(self.motion["command"], self.motion["a"], self.motion["b"])
+                # 不补发过期调度周期，不突发发送积压目标。
+                self.next_target = now + self.motion["period"]
+        elif self.latest and not self.latest.armed:
+            self.state = "已连接 · 已停机"
+        elif self.latest and self.latest.armed:
+            self.state = "已连接 · 底盘使能（监视）"
+        if age > .5:
+            self.state = "遥测中断 · 检查波特率/接线" if self.latest else "等待遥测 · 检查波特率/接线"
+
+    def publish(self):
+        now = time.monotonic()
+        snapshot = dict(state=self.state, error=self.error, endpoint=self.endpoint, demo=self.demo,
+                        connected=self.client is not None, controlling=self.motion is not None,
+                        latest=self.latest.values if self.latest else None,
+                        age=now-self.client.latest_at if self.client and self.client.latest else None,
+                        rx_frames=self.rx_frames, rx_bytes=self.rx_bytes, tx_frames=self.tx_frames,
+                        tx_bytes=self.tx_bytes, gaps=self.sample_gaps, last_tx=self.last_tx,
+                        fps=self.rx_frames/max(.001, now-self.connected_at),
+                        discarded=self.client.decoder.discarded if self.client else 0,
+                        session=self.client.session if self.client else None,
+                        record_path=self.record_path, record_rows=self.record_rows,
+                        samples=list(self.samples), logs=list(self.messages))
+        self.samples.clear()
+        self.messages.clear()
+        try:
+            self.output.put_nowait(snapshot)
+        except queue.Full:
+            # GUI失去响应时只保留最新快照，避免无限排队。
+            try:
+                old = self.output.get_nowait()
+                snapshot["logs"] = (old["logs"]+snapshot["logs"])[-80:]
+            except queue.Empty:
+                pass
+            self.output.put_nowait(snapshot)
+        self.last_publish = now
+
+    def drain(self):
+        result = []
+        while True:
+            try:
+                result.append(self.output.get_nowait())
+            except queue.Empty:
+                return result
+
+    def run(self):
+        try:
+            while not self.shutdown.is_set():
+                try:
+                    self.step()
+                except Exception as exc:
+                    self.error = str(exc)
+                    self._stop("操作失败："+self.error)
+                    if isinstance(exc, OSError) and not isinstance(exc, (TimeoutError, InterruptedError)):
+                        try:
+                            self._disconnect()
+                        except Exception:
+                            pass
+                if time.monotonic()-self.last_publish >= .05:
+                    self.publish()
+                self.shutdown.wait(.004)
+        finally:
+            try:
+                self._disconnect()
+            finally:
+                self.publish()

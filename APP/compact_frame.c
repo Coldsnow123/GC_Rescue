@@ -57,17 +57,34 @@ void Compact_Init(Compact_Parser *parser)
 void Compact_Expire(Compact_Parser *parser,uint32_t now)
 {
     if (parser && parser->used && (uint32_t)(now-parser->started)>=COMPACT_RX_TIMEOUT_MS) {
-        parser->discarded_bytes+=parser->used; parser->used=0U;
+        uint16_t i;
+        /* 一次扫描全部已缓存候选；嵌套坏长度不能每层额外拖延STOP 50ms。 */
+        for(i=1U;i+COMPACT_OVERHEAD<=parser->used;++i) {
+            uint8_t *b=parser->bytes+i;
+            uint16_t payload=b[4],length=(uint16_t)(payload+COMPACT_OVERHEAD);
+            if(b[0]!=header[0] || b[1]!=header[1] || b[2]!=COMPACT_VERSION ||
+               payload>COMPACT_MAX_PAYLOAD || b[5]!=0U || i+length>parser->used) {continue;}
+            if(Compact_Crc16(b+2U,(uint16_t)(6U+payload))==
+               (uint16_t)((uint16_t)b[8U+payload]|((uint16_t)b[9U+payload]<<8))) {
+                parser->discarded_bytes+=i;PopFront(parser,i);parser->started=now;return;
+            }
+        }
+        parser->discarded_bytes+=parser->used;parser->used=0U;
     }
 }
 uint8_t Compact_Push(Compact_Parser *parser,uint8_t byte,uint32_t now,Compact_Frame *frame)
 {
-    uint16_t payload,length,crc,expected;
     if (!parser || !frame) { return 0U; }
     Compact_Expire(parser,now);
     if (parser->used>=COMPACT_MAX_FRAME) { Resync(parser); }
     if (!parser->used) { parser->started=now; }
     parser->bytes[parser->used++]=byte;
+    return Compact_Next(parser,now,frame);
+}
+uint8_t Compact_Next(Compact_Parser *parser,uint32_t now,Compact_Frame *frame)
+{
+    uint16_t payload,length,crc,expected;
+    if (!parser || !frame) { return 0U; }
     for (;;) {
         if (parser->used>=1U && parser->bytes[0]!=header[0]) { Resync(parser); continue; }
         if (parser->used>=2U && parser->bytes[1]!=header[1]) { Resync(parser); continue; }

@@ -194,7 +194,8 @@ class Telemetry:
 
 class C30DClient:
     """单线程调用；request等待ACK，send_speed/send_pwm不等逐包ACK。"""
-    def __init__(self, serial_port, ack_timeout=0.25, ttl_ms=DEFAULT_TTL_MS):
+    def __init__(self, serial_port, ack_timeout=0.25, ttl_ms=DEFAULT_TTL_MS,
+                 telemetry_callback=None):
         if not math.isfinite(ack_timeout) or not 0.05 <= ack_timeout <= 0.4:
             raise ValueError("ack_timeout must be 0.05..0.4 seconds")
         if type(ttl_ms) is not int or not 80 <= ttl_ms <= MAX_TTL_MS:
@@ -208,6 +209,13 @@ class C30DClient:
         self.may_control = False
         self.armed = False
         self._reset_seen = False
+        self.telemetry_callback = telemetry_callback
+        self._control_fault = None
+        self.cancelled = None
+
+    def _check_cancelled(self):
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError("control operation cancelled")
 
     def poll(self):
         waiting = self.serial.in_waiting
@@ -226,12 +234,18 @@ class C30DClient:
                     if delta == 0 or delta >= 0x8000:
                         continue
             self.latest, self.latest_at = packet, time.monotonic()
+            if self.armed and (not packet.armed or packet.ack[2] > 0):
+                self.armed = False
+                self._control_fault = "board stopped/rejected control: " + str(packet.ack)
             packets.append(packet)
+            if self.telemetry_callback is not None:
+                self.telemetry_callback(packet)
         return packets
 
     def _wait_telemetry(self):
         end = time.monotonic()+self.ack_timeout
         while time.monotonic() < end:
+            self._check_cancelled()
             self.poll()
             if self.latest is not None and time.monotonic()-self.latest_at < 0.1:
                 return
@@ -258,12 +272,15 @@ class C30DClient:
         return self.sequence
 
     def _write(self, frame):
+        if frame[3] != STOP:
+            self._check_cancelled()
         if self.serial.write(frame) != len(frame):
             raise IOError("incomplete serial write")
 
     def _wait_ack(self, sequence, command):
         end = time.monotonic()+self.ack_timeout
         while time.monotonic() < end:
+            self._check_cancelled()
             for packet in self.poll():
                 seq, cmd, status = packet.ack
                 if (seq, cmd) == (sequence, command) and status >= 0:
@@ -301,6 +318,7 @@ class C30DClient:
         self._write(build_command(OPEN_SESSION, seq, session=sid, deadline=self._deadline()))
         packet = self._wait_ack(seq, OPEN_SESSION)
         self.session, self.may_control, self._reset_seen = sid, True, False
+        self._control_fault = None
         return packet
 
     def arm(self):
@@ -320,10 +338,11 @@ class C30DClient:
         if command not in (SET_SPEED, SET_PWM):
             raise ValueError("stream only supports speed/PWM")
         self.poll()
+        deadline = self._deadline()
         if self.session is None or not self.armed or self._reset_seen:
-            raise RuntimeError("not armed/reconnected; explicit arm required")
+            raise RuntimeError(self._control_fault or "not armed/reconnected; explicit arm required")
         seq = self._next_sequence()
-        self._write(build_command(command, seq, a, b, session=self.session, deadline=self._deadline()))
+        self._write(build_command(command, seq, a, b, session=self.session, deadline=deadline))
         return seq
 
     def send_speed(self, a, b):

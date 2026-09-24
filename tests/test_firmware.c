@@ -164,6 +164,40 @@ int main(int argc,char **argv) {
     imu.ax=INFINITY;snapshot();assert(JustFloat_Decode(wire[0],132,v,32));assert(v[4]==0&&((unsigned)v[31]&1));
     {unsigned count=sent[0];Protocol_SendTelemetry();assert(sent[0]==count);}
     SpeedPI_GetTarget(&a,&b);assert(a==0&&b==0);
+    /* 损坏的长候选包吞入多个完整帧：输入结束也必须立即排空尾部STOP。 */
+    reset(9000);arm(1,901,1);
+    memset(noise,0x37,74);noise[0]=0xA5;noise[1]=0x5A;noise[2]=2;
+    noise[3]=99;noise[4]=64;noise[5]=noise[6]=noise[7]=0;
+    n=packet(noise+8,7,3,901,9300,500.5f,250.25f);
+    packet(noise+8+n,3,4,0,0,0,0);
+    Protocol_RxDma(1,noise,74);Protocol_Process();
+    ack(1,4,3,0);assert(!SpeedPI_IsEnabled());SpeedPI_ControlTick();assert(!duty[0]&&!duty[1]);
+    /* 坏长度未凑满时，50ms超时重同步仍保留已经完整到达的STOP。 */
+    reset(9000);arm(1,902,1);
+    n=packet(noise+8,3,4,0,0,0,0);
+    Protocol_RxDma(1,noise,(uint16_t)(8+n));Protocol_Process();assert(SpeedPI_IsEnabled());
+    tick=9050;Protocol_Process();ack(1,4,3,0);assert(!SpeedPI_IsEnabled());
+    /* 两层未凑满的伪长帧不能把恢复时间累加到100ms。 */
+    reset(9000);arm(1,903,1);memcpy(noise+8,noise,8);
+    n=packet(noise+16,3,4,0,0,0,0);
+    Protocol_RxDma(1,noise,(uint16_t)(16+n));Protocol_Process();assert(SpeedPI_IsEnabled());
+    tick=9050;Protocol_Process();ack(1,4,3,0);assert(!SpeedPI_IsEnabled());
+    /* A停止、B停止后，仍在窗口内的旧A全套队列不能重新驱动。 */
+    reset(10000);arm(1,123,1);command(1,3,4,0,0,0,0);
+    arm(1,456,1);command(1,3,4,0,0,0,0);
+    command(1,8,1,123,10300,0,0);ack(1,1,8,4);
+    command(1,4,2,123,10300,0,0);ack(1,2,4,4);
+    command(1,7,3,123,10300,500.5f,250.25f);ack(1,3,7,4);
+    assert(!SpeedPI_IsEnabled());SpeedPI_ControlTick();assert(!duty[0]&&!duty[1]);
+    /* 有限撤销表填满后拒绝新OPEN；不能覆盖旧记录，400ms后才释放。 */
+    reset(11000);
+    for(i=0;i<16;++i) {
+        command(1,8,1,100+i,11400,0,0);ack(1,1,8,0);
+        command(1,3,2,0,0,0,0);
+    }
+    command(1,8,1,999,11400,0,0);ack(1,1,8,7);
+    command(0,8,1,100,11400,0,0);ack(0,1,8,4);
+    tick=11400;command(1,8,1,999,11700,0,0);ack(1,1,8,0);
     /* Python生成的文件可经真实C解析与业务回放。 */
     if(argc>1) {
         FILE *fp=fopen(argv[1],"rb");int c;assert(fp);reset(10000);
