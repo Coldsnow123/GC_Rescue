@@ -4,9 +4,9 @@
 
 ## 从这里开始
 
-- [VOFA+调试指令手册：全部7条指令、19组Hex、PWM滑块与排错](vofa_debug_commands.md)
+- [VOFA+调试指令手册：当前8条指令、固定查询/STOP按钮、动态控制边界与排错](vofa_debug_commands.md)
 - [交互式协议讲解：组帧、接收、定向 ACK 和超时](protocol_demo.html)
-- [JustFloat 协议、通道表、VOFA+ 操作和 Python 示例](protocol.md)
+- [二进制v2下行 / JustFloat上行、通道表和Python示例](protocol.md)
 - [CubeCMake 构建和构建分析器修复](build_environment.md)
 - [构建分析器自动跟随当前工作区：使用、原理与恢复](build_analyzer.md)
 - [惯性导航误差分析](inertial_nav.md)
@@ -23,7 +23,7 @@
 | USART2 | PA2 TX / PA3 RX | 115200 | 原调试串口，VOFA+ 或电脑 Python |
 | USART3 | PD8 TX / PD9 RX | 921600 | 鲁班猫 4 RK3588S 上下位机链路 |
 
-两口使用相同的 JustFloat 编解码，接收使用 DMA + 空闲事件。遥测发往两口，命令确认只在来源口的遥测通道中返回。两口都能控制，当前没有控制权仲裁，因此同一时刻只让一个客户端下发控制，另一个只观察。
+两口使用相同的二进制v2下行解析（CRC16、会话、序号、deadline）；上行保留原32通道JustFloat。仅一个口拥有运动控制权，ACK仍在来源口遥测中返回；任一口STOP都可锁止。
 
 C30D-V2.2 原理图中的 USART3 接独立 CH9102F/USB-C，可由鲁班猫 USB 主机连接该 USB-C 串口。直接接 UART TTL 时必须核对 3.3 V、电平与板上连接，TX/RX 交叉、共地，并避免与已有桥接芯片争用。
 
@@ -57,4 +57,10 @@ python tools\c03d_host.py --hex stop
 
 Ubuntu 22.04 使用 `python3`、`tools/c03d_host.py` 和 `/dev/ttyUSB0` 等实际设备名。代码兼容 Python 3.10+，串口依赖 pyserial；本轮在 Windows 完成测试，未在 Ubuntu 实机或 C30D 硬件上联调。
 
-上电默认未使能；先RUN，再周期SET_SPEED或SET_PWM。Python的`speed`/`pwm`会自动RUN、每100 ms刷新目标，结束发送STOP。直接PWM为0.0～1000.0浮点千分比，两轮PWM当前配置10kHz。500 ms未收到有效运动目标刷新会锁止，必须重新RUN。JustFloat本身没有CRC，适合当前波形观察与调试；有限值、命令范围和超时检查不能检出所有位错误。
+上电默认未使能；Python自动HELLO/OPEN_SESSION/RUN，再周期发送目标，退出STOP。PWM为float0..1000、两轮10kHz；速度目标为两轮rpm。默认250ms目标deadline与500ms后备命令超时由TIM4检查。旧28B JustFloat下行和旧VOFA动态模板已失效，上行曲线不变。详见协议文档的时效精度、Normal DMA、无校验上行和跨重启限制。
+
+## Git留档与GitHub
+
+修改前快照：`35aa39f`；标签`backup/justfloat-v1-20260923`；开发分支`feat/compact-downlink-v2`。GitGraph报错并非仓库未初始化，而是当前HOME指向Cadence目录，未读取原用户配置。已沿用C:\Users\15K\.gitconfig中的原身份，并通过用户变量GIT_CONFIG_GLOBAL显式指向它；未改Cadence的HOME。当前仓库也写入同一local身份，VS Code重启前仍能提交。其他新终端/工程须重启VS Code以继承变量。
+
+GitHub现有账户登录已验证；远程仓库和推送以本轮最终交付记录为准，不在项目内保存认证凭据。

@@ -1,45 +1,68 @@
-# 双串口 JustFloat 协议 v1
+# 双串口协议：紧凑二进制 v2 下行 / JustFloat v1 上行
 
-更新时间：2026-09-22。替代旧 COBS + CRC16 / C03D-Link 帧格式；新旧上位机不能混用。
+更新：2026-09-23。**当前固件只接受二进制 v2 下行，旧版28B JustFloat下行已停用。上行保持原32通道、132B、20ms名义周期和全部通道位置，magic=3030、version=1；这两个上行值不能用于判断下行版本。**
 
-## 标准与项目约定
+修改前留档：Git提交 `35aa39f`，标签 `backup/justfloat-v1-20260923`。开发分支 `feat/compact-downlink-v2`。原版本可从Git查看，不需要恢复C盘入口。
 
-帧为 **小端 IEEE-754 float32 数组 + `00 00 80 7F`**。每个值占 4 字节。采用 [VOFA+ 官方 JustFloat 格式](https://www.vofa.plus/docs/learning/dataengines/justfloat/)。JustFloat 规定数据的表示和帧尾；下面的命令号、固定通道、序号和 ACK 是本项目定义，VOFA 不会自动理解其控制语义。
+## 串口和线路
 
-帧中不混入 printf 文本。NaN/Inf 不允许作为有效通道；正无穷的编码恰好等于帧尾。MCU 遥测若发现非有限值，将该值置 0 并设置 flags bit0，不能把这个 0 当真实测量。
+- USART3：PD8/PD9，921600、8N1，鲁班猫/电脑机器控制。
+- USART2：PA2/PA3，115200、8N1，原调试口/VOFA观察。
+- 两口使用同一下行解析和业务；ACK只在来源口原遥测21/22/23通道返回。
+- 仍采用用户CubeMX生成的Normal DMA+IDLE，未改引脚、时钟、NVIC或DMA配置。主循环按字节流解析，不把DMA事件当帧边界。Normal DMA重装窗口仍需实测，未承诺满线速无丢包。
 
-| 方向 | 通道数 | 字节数 | 周期 |
-|---|---:|---:|---|
-| 主机 → C30D 命令 | 6 | 28 | 按需；速度/PWM建议 100 ms 刷新 |
-| C30D → 主机遥测 | 32 | 132 | 20 ms，名义 50 Hz |
-
-USART2 为 115200，USART3 为 921600，均 8N1，无硬件流控。50 Hz 遥测占每口 6600 B/s；在 115200、8N1 上约占发送带宽 57.3%。实际调度受主循环和 I2C 阻塞影响，50 Hz 不是严格实时采样保证。
-
-## 命令帧
+## 下行帧
 
 ```text
-[3030.0, 1.0, command, sequence, arg0, arg1] + 00 00 80 7F
+A5 5A | version:u8 | command:u8 | length:u8 | flags:u8 | sequence:u16 | payload[N] | CRC16:u16
 ```
 
-所有字段都是 float32，包括命令号和序号。sequence 必须是 0..65535 的整数；版本目前为 1；魔数为 3030。接收端检查完整帧长、尾、有限值、魔数、版本、整数及参数范围。
+所有多字节字段小端。`version=2`；`flags=0`（保留位，非零拒绝）；length只计算payload，最大64，完整帧长度`10+N`；业务还检查每个命令的精确长度。float使用IEEE-754 binary32，小数不预先截断成整数。
 
-| command | 名称 | arg0 / arg1 | 行为 |
-|---:|---|---|---|
-| 1 | HELLO | 0 / 0 | 锁存成功 ACK；协议版本在遥测中 |
-| 2 | SET_SPEED | A轮 rpm / B轮 rpm | 各 -100..100，必须已经 RUN；刷新 500 ms 超时计时 |
-| 3 | STOP | 0 / 0 | 禁用电机输出、清速度/PWM目标和 PI 状态 |
-| 4 | RUN | 0 / 0 | 清旧目标和 PI 状态，再使能；启动超时计时 |
-| 5 | GET_STATUS | 0 / 0 | 锁存成功 ACK，状态随固定遥测上报 |
-| 6 | SET_PI | kp / ki | 两轮共用，各 0..100；ki 为每 5 ms 的离散积分系数 |
-| 7 | SET_PWM | A轮 / B轮 PWM千分比 | float 0.0..1000.0；500.5=50.05%，1000=100%；必须已RUN，刷新500 ms计时 |
+CRC参数：poly=0x1021、init=0xFFFF、refin=false、refout=false、xorout=0。校验覆盖version至payload末尾，包含命令、长度、flags、seq；不包括SOF及CRC自身。CRC低字节先发。测试串`123456789`得到`0x29B1`。Python可用`binascii.crc_hqx(body,0xffff)`。
 
-±100 rpm 是调试软件限幅，不是电机额定转速。默认 PI 参数仍为 kp=3、ki=0.5，未做新底盘带载调参。无参数命令的两个保留参数必须为 0。
+解析器有74B上限、50ms候选帧超时和CRC失败后的逐字节重同步；CRC/版本/flags/长度失败不会触发控制。CRC不是认证，不能防恶意伪造。
 
-启动顺序：RUN 一次 → 周期 SET_SPEED 或 SET_PWM → STOP。不要把 RUN 定时重发，RUN 会清空旧控制状态。RUN 后仅查询/HELLO 不会延长使能时间。STOP 或超时后，单独发 SET_SPEED/SET_PWM 会收到未使能错误；必须明确 RUN 才恢复。TIM4 每 5 ms 检查 500 ms 命令超时，锁止不依赖协议主循环继续执行；这是命令看门狗，不是 MCU 独立硬件看门狗，不保证关中断/定时器失效时停车。
+## 命令表（当前已实现）
 
-直接PWM使用原正向通道（A轮TIM10_CH1、B轮TIM9_CH1），范围不包含负数；A/B对应实物左右及正向仍需架空确认。速度模式继续支持正负rpm。直接PWM模式跳过PI，但继续读取编码器和检查超时；合法SET_SPEED切回速度模式，合法SET_PWM切入PWM模式，切换时清旧目标、积分和输出。SET_PWM(0,0)保持PWM模式并输出零；SET_SPEED(0,0)仍闭环维持零速。坏参数被拒绝，不截断、不切模式、不刷新超时。
+`E = session:u32 + valid_until:u32`，共8B；valid_until为板端HAL_GetTick绝对毫秒，按uint32回绕规则计算。
 
-sequence 用于匹配应答，不提供重复命令抑制、防重放或身份认证。固定序号的 VOFA 命令可以重复发。多条请求挤在一起时只保留最近 ACK，所以需要确认的客户端每次只允许一条未完成请求。
+| ID | 命令 | payload | 全帧字节 | 行为 |
+|---:|---|---|---:|---|
+|1|HELLO|无|10|检查v2通信；不使能、不续期|
+|2|SET_SPEED|E + a:f32 + b:f32|26|A/B轮rpm，各-100..100；需要当前会话且已RUN|
+|3|STOP|无|10|任一口可停车、清目标和积分、撤销当前会话|
+|4|RUN|E|18|使能零目标；同一运行会话不能用新RUN重置控制|
+|5|GET_STATUS|无|10|ACK随原遥测返回，不刷新运动时效|
+|6|SET_PI|E + kp:f32 + ki:f32|26|各0..100，两轮共用，仅RAM，不刷新运动时效|
+|7|SET_PWM|E + a:f32 + b:f32|26|两个float 0..1000，500.5=50.05%；仅原正向通道|
+|8|OPEN_SESSION|E|18|停机时领取单一控制权，不使能电机|
+
+距离、位置、车体v/omega、航向、LED和蜂鸣器仍未接入下行命令；本轮仅迁移已有速度/PWM/调参等功能，未虚构这些业务已完成。
+
+## 会话、序号和控制权
+
+1. 读取新鲜遥测 → HELLO确认v2 → OPEN_SESSION → RUN → 周期SET_SPEED或SET_PWM → STOP。
+2. session由主机随机生成的非零uint32。OPEN仅在停机且无控制所有者时接受；领取后必须在OPEN的deadline之前RUN。两口同一处理轮同时排队OPEN时USART3先处理；活动控制权不能被另一口抢走。
+3. 会话内序号使用uint16半范围比较：差值1..32767为新命令，回绕65535→0有效。相同seq及完整相同载荷只重报成功，不重复执行、不续期；相同seq不同内容和旧seq拒绝。需要确认的同步调用只保留一条未完成请求。
+4. STOP任一口可用，不需要session或deadline，也不受旧seq限制。STOP、目标超时或owner接收故障后撤销控制权；旧RUN/目标不能重新启动，需显式新session与RUN。最近每口已撤销session保存在RAM中，不能重复领取。
+5. ACK仍是每口最近一次状态，高频流不会为每包排队保存ACK。`send_speed/send_pwm`不等逐包ACK，`set_speed/set_pwm/request`同步等待ACK。两种调用都必须先arm，不自动复位后再RUN。
+
+## 有效期与失联保护
+
+所有带E的命令必须满足`0 < int32(valid_until-now) <= 400ms`。主机默认TTL=250ms。运动目标、模式、A/B参数和deadline在同一临界区提交；TIM4每5ms独立检查deadline及500ms命令看门狗，先到者触发锁止、清目标/积分和输出。软件检查可能晚于截止时间一个控制周期；实际电机停车还受中断延迟、PWM预装载及机械因素影响，需实测。
+
+RUN也带deadline。OPEN/HELLO/GET_STATUS/SET_PI/重复包/非法包都不能续期旧运动目标。目标过期后即使主循环先于下一次TIM4收到新命令，也不能悄悄复活已过期会话。
+
+### 上行不变时如何取得时间
+
+Python直接利用原ch19：固件表达式为`float32(float32(tick) * float32(0.001))`。客户端对这条单调映射二分反查产生该值的最早/最晚tick，包含0.001f常数误差和两次舍入，取**最早tick+TTL**作为deadline，绝不从PC时间向前外推。因此通讯排队只会缩短可用期，不会给旧目标延寿。
+
+同一遥测seq重发不更新新鲜度；样本过旧、时间区间宽度>50ms或预算不足20ms时拒发。预算考虑样本到达后的monotonic时间和132B串行传输时间。uptime倒退（重启或HAL tick回绕）清主机会话，禁止自动恢复运动。高uptime时float精度会变粗，客户端主动拒发是有意的保护。
+
+### 保留的边界
+
+上行按要求保留JustFloat，没有CRC：状态、ACK和时间字段仍没有端到端完整性校验。此版本只增强下行，不能称整条双向链路均具备完整校验。session在RAM且由主机生成；没有板端boot nonce/持久启动代数，不能承诺跨重启的严格防重放。模拟中一整段旧OPEN/RUN/目标若在相同uptime窗口重放仍可能通过，必须明确这个边界。CLI启动清本机TX/RX缓冲，重连生成新session并要求显式RUN；这不是认证，也不是跨复位防重放证明。
 
 ## 遥测通道（从 0 开始）
 
@@ -59,7 +82,7 @@ sequence 用于匹配应答，不提供重复命令抑制、防重放或身份�
 | 20 | 电机控制使能 | 0 / 1，适用于速度和PWM模式 |
 | 21 | 当前串口最近 ACK sequence | 启动时 -1 |
 | 22 | 当前串口最近 ACK command | 启动时 0 |
-| 23 | 当前串口最近 ACK status | -1 尚无应答；0 成功；1 未知命令；2 未使能；3 参数错误 |
+| 23 | 当前串口最近 ACK status | -1 尚无应答；0 成功；1 未知命令；2 未使能；3 参数错误；4 会话无效；5 过期/过远；6 旧序号/冲突；7 控制权忙 |
 | 24 | 接收错误/丢弃综合计数 | 混合了非法帧、解析时丢弃的字节和接收故障；不是严格坏帧数 |
 | 25 | RX 环形缓冲丢弃字节 | 计数 |
 | 26 | TX 忙或发送失败时跳过的遥测帧 | 计数 |
@@ -72,166 +95,41 @@ sequence 用于匹配应答，不提供重复命令抑制、防重放或身份�
 
 输出定向：同一个命令处理函数接收来源端口；各端口分别锁存 ACK，并在自己的 32 通道帧中发送。USART2 的命令不会覆盖 USART3 的 ACK，反之亦然；两口看到的轮速和使能等底盘状态是共享的。此设计保持 VOFA 固定曲线数，不会穿插短 ACK 帧导致通道错位。
 
-## VOFA+ 使用
+## 上位机用法
 
-完整按钮命令、全部7条指令的可复制Hex、浮点PWM滑块模板与排错见[VOFA+调试指令手册](vofa_debug_commands.md)。
-
-1. 选择对应串口，USART2 用 115200、USART3 用 921600，协议引擎选择 JustFloat。
-2. 连接后观察 32 个通道；优先选择 0/1（实测转速）、2/3（目标）、7/8/9（陀螺）和 20（使能）。
-3. 下发使用命令编辑器的 **Hex 原始字节发送**，不要把下面内容作为 ASCII 字符串发送，也不要自动追加 CR/LF。
-4. 两轮悬空核对方向后，发送 RUN，再以 100 ms 周期发送完整 SET_SPEED 或 SET_PWM 帧；结束发 STOP。只拖一次滑块而不持续刷新，会在 500 ms 后锁止。
-5. 同一串口不能同时被 Python 和 VOFA 占用。可以 USART2 用 VOFA 观察、USART3 用 Python 控制；不要让两口同时改变速度。
-
-以下例子均为 sequence=1；可以用 `python tools\c03d_host.py --hex --sequence 2 speed 20 20` 自动生成其他内容。
-
-RUN：
-```text
-00 60 3D 45 00 00 80 3F 00 00 80 40 00 00 80 3F 00 00 00 00 00 00 00 00 00 00 80 7F
-```
-两轮 20 rpm：
-```text
-00 60 3D 45 00 00 80 3F 00 00 00 40 00 00 80 3F 00 00 A0 41 00 00 A0 41 00 00 80 7F
-```
-STOP：
-```text
-00 60 3D 45 00 00 80 3F 00 00 40 40 00 00 80 3F 00 00 00 00 00 00 00 00 00 00 80 7F
-```
-
-[VOFA 滑块文档](https://www.vofa.plus/docs/learning/widgets/slider/)与[命令参数文档](https://www.vofa.plus/docs/learning/start/data_cmd_parameter/)介绍了数值替换。绑定控制时必须选择 float32 小端二进制替换，并保持本项目完整六通道命令布局。先使用上述固定 Hex 验证；当前未交付或实测 VOFA 界面配置文件。
-
-## Windows / Ubuntu 22.04 Python
-
-`tools/c03d_host.py` 提供纯标准库编解码器，以及基于 pyserial 的 CLI 和可导入 `C30DClient`。依赖 Python 3.10+；安装 `python -m pip install pyserial`（Ubuntu 用 python3）。
-
-```text
-python tools/c03d_host.py ports
-python tools/c03d_host.py --port COM7 --baud 921600 hello
-python tools/c03d_host.py --port COM7 --baud 921600 --duration 5 speed 20 20
-python tools/c03d_host.py --port COM7 --baud 921600 --duration 5 pwm 500.5 250.25
-python tools/c03d_host.py --hex pwm 500.5 250.25
-python tools/c03d_host.py --port COM8 --baud 115200 stream
-python3 tools/c03d_host.py --port /dev/ttyUSB0 --baud 921600 stream
-```
-
-`speed`/`pwm` 自动使能、默认每 100 ms 刷新、结束/异常退出尽力 STOP。请求逐条等待对应 seq/cmd/status 的 ACK，默认 250 ms 超时，不自动重试或自动重新 RUN。异常时真正的断联保护在板端 TIM4。仅发送 `run` 而不跟进速度/PWM，也会在 500 ms 后超时锁止。
-
-导入时由调用方打开串口（建议 read timeout=0.02、write_timeout=0.2），构造 `C30DClient(ser)` 后使用 `arm()`、周期 `set_speed(a,b)` 或 `set_pwm(a,b)`、`stop()`。持续控制需要调用方定时调度；类本身不启动后台线程，也不适合多个线程共享。
-
-## 接收、效率与限制
-
-两口各 256 字节 DMA normal 接收缓冲和 1024 字节软件环形缓冲。DMA 满或空闲中断只搬运字节，主循环做滑窗解析和执行；不把一次 DMA 回调等同于一帧。支持分片、黏包、前导杂字节；溢出或 UART 错误后清空接收状态再同步。TX 使用中断方式，忙则跳过本次遥测，最近 ACK 保留到后续遥测。
-
-正常 10 Hz 命令流非常轻，DMA 降低逐字节接收中断负担。不过 normal DMA 每次重装存在接收窗口，高速连续灌满时仍可能丢字节；本版没有声称达到 921600 满负荷无损。若后续增加高吞吐下行，应改为循环 DMA + 写指针处理，并实测 UART ORE、环形缓冲占用和最坏调度延迟。
-
-JustFloat 没有长度字段、转义或 CRC。固定长度、魔数、版本、有限值与范围约束帮助过滤和恢复，但合法范围内的位错误仍可能成为另一条有效命令。它不能提供与 CRC 协议相同的完整性保障。当前没有双口控制权仲裁、认证或自主/比赛模式隔离；赛场自主模式需另行实现。
-
-## 双轮PWM接口与10kHz配置（2026-09-22当前版本）
-
-用户已在CubeMX重新生成：TIM9、TIM10、TIM11均为PSC=0、ARR=16799，向上计数、PWM mode 1、高电平有效。当前APB2定时器时钟168MHz，PWM频率=168000000/(0+1)/(16799+1)=10000Hz。TIM4控制/超时检查仍是5ms，不是PWM载波周期。
-
-| 参数/接口 | 当前约定 |
-|---|---|
-| 串口命令 | `SET_PWM=7`，两路串口共用，ACK回来源口 |
-| A/B输入 | IEEE-754 float32，闭区间`[0.0,1000.0]`，允许小数 |
-| 意义 | `0.0`=0%，`500.5`=50.05%，`1000.0`=100% |
-| 方向 | 直接PWM使用现有正向输出；负数拒绝，不隐式绝对值转换 |
-| 板端入口 | `uint8_t SpeedPI_TrySetPwm(float duty_a, float duty_b)` |
-| 返回值 | 1=已接受；0=未RUN、已锁止或参数非法 |
-| Python入口 | `C30DClient.set_pwm(a, b)`；先`arm()`，约100ms周期调用，结束`stop()` |
-| 遥测 | 固定32通道；flags bit2表示PWM模式；目标rpm通道2/3此时为0 |
-
-`SET_PWM`输入是占空比千分比，不是原始CCR，也不是Hz。输入完整保留为float，最终写寄存器时才量化：`CCR = floor((ARR+1)*duty/1000.0)`。当前ARR=16799：500.5→8408、250.25→4204、1000.0→16800。整数CCR造成的量化以实际计数为准；100%时PWM1输出常高，0%常低。满占空比下看不到周期性跳变，但定时器基准仍为10kHz。
-
-底层`motor_set(MOTOR_ID, float)`为速度环保留`-1000.0..1000.0`带方向输入，不能将其与只接受非负数的直接PWM接口混淆。原PI输出上限独立保持999.0，正负rpm仍控制正反转。应用控制应经过`SpeedPI_TrySetPwm`，直接调用底层`motor_set`会绕过RUN/STOP和命令超时管理。
-
-当前TIM9/10/11为16位：ARR=16799可用CCR=16800准确表示100%。底层另有限制CCR不超过65535；若以后把ARR改成65535，该配置不能靠CCR=65536表达100%，不得沿用满占空比结论。
-
-命令示例：`[3030.0, 1.0, 7.0, 1.0, 500.5, 250.25]`加JustFloat帧尾，总28字节。VOFA原始Hex：
-
-```text
-00 60 3D 45 00 00 80 3F 00 00 E0 40 00 00 80 3F 00 40 FA 43 00 40 7A 43 00 00 80 7F
-```
-
-Windows示例（把COM7替换为实际端口；USART3为921600，USART2为115200）：
+Windows用python，Ubuntu22.04用python3；依赖Python3.10+和pyserial。示例COM7、/dev/ttyUSB0应替换为实际端口。
 
 ```powershell
-python .\tools\c03d_host.py --port COM7 --baud 921600 --duration 5 pwm 500.5 250.25
-python .\tools\c03d_host.py --hex pwm 500.5 250.25
+python tools\c03d_host.py ports
+python tools\c03d_host.py --port COM7 --baud 921600 hello
+python tools\c03d_host.py --port COM7 --baud 921600 --period 0.02 --duration 5 speed 20 -20
+python tools\c03d_host.py --port COM7 --baud 921600 --period 0.01 --duration 5 pwm 500.5 250.25
+python tools\c03d_host.py --port COM7 --baud 921600 pi 3 0.5
+python tools\c03d_host.py --port COM7 --baud 921600 stop
+python tools\c03d_host.py --port COM8 --baud 115200 stream
 ```
 
-Ubuntu 22.04示例：`python3 tools/c03d_host.py --port /dev/ttyUSB0 --baud 921600 --duration 5 pwm 500.5 250.25`。串口号由实物枚举确认。
+速度/PWM CLI自动OPEN/RUN，以周期目标流发送，退出/异常尽力STOP。period支持0.005..0.1秒，不代表Windows/Linux普通用户态调度有实时保证。打印限制到5Hz，避免每包打印。
 
-NaN/Inf在编解码层拒绝；负数和大于1000的有限值返回参数错误，不刷新500ms计时。请同步本版固件、Python客户端和HTML；此前草稿的有符号整数PWM约定已撤销。JustFloat的六浮点布局与命令号7保持不变。
+```python
+import serial
+from c03d_host import C30DClient
+# Windows: COM7；Ubuntu: /dev/ttyUSB0
+with serial.Serial("COM7", 921600, timeout=0, write_timeout=0.1) as ser:
+    client = C30DClient(ser)
+    try:
+        client.arm()
+        # 调用方定时调度，持续读取反馈；每次写入会处理已到达遥测。
+        client.send_pwm(500.5, 250.25)  # 返回序号，不等待ACK
+        # set_pwm(500.5, 250.25)则同步等待ACK，适合单次调试。
+    finally:
+        client.stop_best_effort()
+```
 
-## 通信性能与智能救援适用性评估（2026-09-22）
+实际持续控制需调用方循环刷新，示例只说明API，不启动后台线程。一个串口由一个调用线程拥有。
 
-### 结论
+## VOFA与旧工具
 
-当前JustFloat适合VOFA多通道波形观察和台架调试；USART3 921600的带宽足够承载拟议的50～100Hz双轮目标下发。但当前Python逐条等待ACK、无CRC/命令新鲜度校验和无比赛控制权隔离，不能据此宣称已具备比赛级高速实时控制能力。二进制不天然等于可靠，字符串也不天然等于慢。
+VOFA继续选择JustFloat观察原32路数据。固定HEX只适合HELLO/GET_STATUS/STOP；运动命令每次要更新session、seq、deadline和CRC，旧28B模板已停用。推荐USART2连接VOFA观察、USART3由Python/鲁班猫控制。不能承诺现有VOFA滑块自动重算CRC；本轮没有交付动态滑块桥接器。
 
-### 字节数与方便程度
-
-以下是用于比较的编码示例，字符串形式不是当前固件已实现的命令：
-
-| 相同/相近信息 | 编码长度 |
-|---|---:|
-| PWM,500.5,250.25加一个LF（省略本工程魔数/版本/序号） | 17 B |
-| 3030,1,7,1,500.5,250.25加一个LF（与当前命令同六字段） | 24 B |
-| 当前六float32命令加尾 | 28 B |
-| 32个123.456组成的CSV，逗号分隔并以LF结束 | 256 B |
-| 32通道JustFloat加尾 | 132 B |
-
-所以短命令的二进制帧不保证更小；多路小数连续上传时，固定4字节float通常更有优势。字符串也可限制小数位或使用整数缩放，比较时应保持字段和精度一致。当前没有同机同负载的CPU编码/解析基准测试，不能声称快几倍。VOFA官方将FireWater定位为直观的CSV字符串格式，将JustFloat定位于较多通道/较高发送频率；人工键入参数是文本更直观，画波形和程序处理是当前JustFloat较方便。
-
-### 线速计算：不等于端到端控制延迟
-
-8N1每字节10位。下表用当前帧长计算，尚未包含USB串口桥、Linux/Windows调度、主循环、ACK等待与执行周期：
-
-| 单向数据 | USART2 115200 | USART3 921600 |
-|---|---:|---:|
-| 一条28B命令的串行发送时间 | 2.431 ms | 0.304 ms |
-| 一帧132B遥测的串行发送时间 | 11.458 ms | 1.432 ms |
-| 50Hz遥测占TX方向带宽 | 57.29% | 7.16% |
-| 100Hz命令占RX方向带宽 | 24.31% | 3.04% |
-| 200Hz完整遥测占TX方向带宽 | 229.17%，不可行 | 28.65% |
-| 1000Hz完整遥测占TX方向带宽 | 1145.83%，不可行 | 143.23%，不可行 |
-
-UART有独立TX/RX方向，不应把两个方向的占用直接相加。实际速率还受驱动与处理能力限制。不要为了提高USART3反馈频率，把115200调试口的132B整帧也统一升到200Hz。
-
-### 三个频率要分开
-
-- PWM载波10kHz：由TIM9/10/11硬件生成，不通过串口每100微秒更新。
-- 轮速PI 200Hz：TIM4每5ms在C30D内部闭环。
-- RK3588S目标更新：建议从50Hz开始，测延迟/抖动与路径误差后再试100Hz；这是设计起点，不是已验证指标。
-
-赛时由RK生成轮速/车体运动目标，C30D本地闭环。直接PWM接口保留给架空测试、驱动诊断与标定；对越障/推送等负载变化，常规任务控制优先使用轮速反馈闭环。当前Python CLI默认10Hz、周期参数允许0.05～0.2s（名义5～20Hz），不是已经实现100Hz目标流的比赛上位机。
-
-### 当前实现的具体限制
-
-1. CRC缺失：用真实APP/protocol.c、APP/justfloat.c、BSP/speed_pi.c与模拟HAL回放命令7，翻转第18字节的0x80位，会使arg0从500.5变为250.25，魔数/版本/序号/范围仍合法，得到ACK OK，模拟控制输出也变为250.25。不是实物发生误码的报告，是已执行的错误注入验证。日志：build/logs/protocol-bitflip-demo.log。
-2. ACK绑定50Hz遥测：Python request逐条等ACK，下一帧才发送下一请求。不能把921600线速直接理解成可稳定100/200Hz调用set_pwm/set_speed；应将连续目标流和接收解耦，RUN/STOP/调参保留明确确认策略。
-3. 序号只匹配ACK：目前不拒绝重复或陈旧命令，也无会话/命令年龄校验；软件环形缓冲按FIFO解析。高速目标流需要定义最新目标、过期目标拒绝和断线重连行为，不能把迟到目标当成新目标延长有效期。
-4. 非严格实时主循环：scheduler先执行IMU，再执行UART；IMU使用带10ms超时的阻塞I2C调用。UART解析虽名义1ms调度，发生阻塞时不能保证1ms；这不等于TIM4 PI中断也停止，但会影响新命令和遥测时效。
-5. 接收normal DMA每次回调后重装，存在接收空窗；持续大流量下应评估循环DMA与写指针处理。目前TX用HAL_UART_Transmit_IT，不是TX DMA；未实测CPU占用，不能宣称全链路DMA零开销。
-6. 两串口均能控制：比赛与调试模式未隔离。赛时应由车载控制源持有控制权，外部调试口限制为观察/许可查询，并定义独立的停机优先级。
-7. 500ms仅为当前调试超时：应按最高速度、允许失联行程、最坏命令间隔和停车能力重新验收。仅作量级例子，若速度0.5m/s，500ms失联检测期间便可能前进约0.25m，之后还有机械停车距离；这不是当前车速或实测停车距离。
-
-### 比赛适用性
-
-已重读用户提供PDF原文：命题第14页要求自主运行，允许笔记本通信，但运行中不得触碰笔记本，不得通过其他形式遥控；评分第10页规定一键启动一次、再次接触作品/笔记本本轮结束，并明确失控时本轮结束。这些要求关注完整机器人行为，未指定必须使用JustFloat、字符串或某一串口协议。
-
-RK3588S与C30D作为车载上下位机，通过USART3传自主决策目标，这一架构与自主运行方向相容；VOFA适用于调试与观察，不能把赛中人工滑块操作当成自主控制。符合通信格式不等于已实现感知、避障、救援决策、碰撞/失控保护。
-
-### 建议的下一步（设计建议，尚未实施）
-
-优先保留已经打通的双串口业务接口与VOFA使用方式，升级可靠性和调度，而非只增加波特率：
-
-- 增加覆盖消息类型、序号、参数与时间信息的CRC；CRC用于检错，不是身份认证。若继续用float数组，可把CRC16转换成0～65535整数数值放入新增float通道，而不是把任意CRC位型当float；接收端按明确字节布局重算校验。这样VOFA仍可显示，但其原生JustFloat引擎不会替本项目验证CRC，必须由C30D/RK代码校验。
-- 新协议需升级版本、明确参与CRC的字节、时间戳时钟/回绕语义、帧长和通道兼容性，并同步主机和VOFA模板。不能在旧版后面随意加字段就认为兼容。
-- 分离连续目标流与事务命令，补命令年龄/过期处理、非阻塞收发、每端口独立遥测速率和比赛控制权。
-- 两路串口仍共用解析/业务处理，可保留“来源端口决定回复方向”的结构；不要求写两套电机控制逻辑。
-- 若后续需要现成协议生态，可评估MAVLink 2：官方格式已有长度、消息ID、包序号和CRC等字段。它不是VOFA原生JustFloat帧；要继续VOFA显示需转换层/数据引擎。即便改用它，实时调度、过期目标策略和控制权限也仍需工程实现。
-
-先用现有JustFloat完成低风险台架调试；完成CRC、时效/权限管理与实机压力/停车验证后，再将它作为自主救援控制链路验收。当前不能用“二进制”三个字代替比赛级可靠性结论。
-
-参考：VOFA官方JustFloat（https://www.vofa.plus/docs/learning/dataengines/justfloat/）、FireWater（https://www.vofa.plus/docs/learning/dataengines/firewater/），MAVLink官方Packet Serialization（https://mavlink.io/en/guide/serialization.html）。计算数据保存在build/logs/protocol-assessment.json；赛题PDF位于D:\桌面\gongchuang。所有速率预算为计算值，不是实物吞吐/最坏延迟测量值。
+详见[当前VOFA手册](vofa_debug_commands.md)、[交互讲解](protocol_demo.html)、[验证记录](validation.md)。
