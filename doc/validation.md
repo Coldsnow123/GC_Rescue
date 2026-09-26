@@ -95,3 +95,13 @@ trace_id=mg370-hall-20260926 / host-gui-20260924；result=pass-software；hardwa
 测试：43项Python测试PASS（原36项及7项真实HTTP+模拟串口测试）。Edge端到端PASS：速度/PWM、修改/归零/STOP、CSV记录及下载、PI ACK、32通道及筛选、页面所有权、隐藏释放停车、无自动恢复、退出；无JS异常。对Canvas像素加有效数据绘图断言，避免只收到数据但不画线。1440px与390px响应式截图在build/tests/studio-*.png。
 
 本轮只改上位机/文档/测试，未改固件、CubeMX、CMake或串口协议。未连接硬件；Ubuntu22.04/RK3588尚未实机验收。
+
+## 2026-09-26 串口扫描完善
+
+修复原input+datalist按已输入COM号过滤候选项造成“看不到其他端口”的交互问题。新增独立全部串口select和设备信息展开区，显示描述/硬件ID/序列号/来源；手动端口输入保留。页面可见时每3秒自动刷新，连接后仍可刷新，扫描失败保留上次结果；不自动切换连接。
+
+新增c03d_ports.py：每次两轮采样、去重、自然排序；Windows组合pyserial、QueryDosDeviceW和HARDWARE/DEVICEMAP/SERIALCOMM，Linux使用pyserial。只做枚举，不打开设备探测。短缓存500ms合并并发请求，新扫描不积累历史拔出设备。
+
+本机枚举实测8口：COM3/4/5/6/8/11/16/19，其中COM8为CH340、COM19为USB串行设备，其余为系统报告的蓝牙串口。未打开任何实物端口；枚举到蓝牙条目不代表远端蓝牙设备在线。
+
+50项Python测试通过，包含6项扫描逻辑和HTTP枚举测试。Edge端到端验证候选列表不被输入过滤、选择回填、失败保留、自动热插拔列表更新、手工输入保留，以及原控制/CSV/PI/停车全流程。热插拔场景用HTTP测试数据模拟，未做实物插拔。页面关闭取消扫描请求的Windows ConnectionAbortedError已处理，重跑8项HTTP与浏览器流程通过。证据：build/logs/ports-*-tests.log，build/tests/studio-ports.png。

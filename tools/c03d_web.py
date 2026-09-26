@@ -12,6 +12,7 @@ import webbrowser
 
 from c03d_console import ConsoleEngine
 from c03d_host import CHANNEL_NAMES
+from c03d_ports import PortScanner
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = Path(__file__).resolve().parent / 'web'
@@ -20,6 +21,7 @@ WEB = Path(__file__).resolve().parent / 'web'
 class Studio:
     def __init__(self, engine=None, preferences_path=None):
         self.engine = engine or ConsoleEngine()
+        self.port_scanner = PortScanner()
         self.engine.UI_LEASE = .6
         self.preferences_path = preferences_path or ROOT / 'build' / 'studio-preferences.json'
         self.preferences = {}
@@ -157,9 +159,11 @@ class Studio:
                 self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
                 if extra:
                     for k,v in extra.items():self.send_header(k,v)
-                self.end_headers()
-                try:self.wfile.write(body)
-                except (BrokenPipeError, ConnectionResetError):pass
+                try:
+                    self.end_headers()
+                    self.wfile.write(body)
+                except ConnectionError:
+                    pass  # 刷新/关闭页面可能取消正在扫描的HTTP请求。
             def authorized(self):
                 host=f'127.0.0.1:{studio.port}'
                 return (self.headers.get('Host')==host and
@@ -190,11 +194,7 @@ class Studio:
                                          recordings=[n for n,p in studio.recordings.items() if str(p)!=state.get('record_path') and p.exists()])
                         return self.reply(state)
                     if path=='/api/ports':
-                        try:
-                            from serial.tools import list_ports
-                            return self.reply({'ports':[dict(device=p.device,description=p.description) for p in list_ports.comports()]})
-                        except ImportError:
-                            return self.reply({'ports':[], 'error':'当前Python缺少pyserial。可先离线体验；安装方法见帮助页。'})
+                        return self.reply(studio.port_scanner.scan())
                     if path.startswith('/api/recording/'):
                         name=path.rsplit('/',1)[1]
                         with studio.lock:

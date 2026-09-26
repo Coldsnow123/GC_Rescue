@@ -12,7 +12,21 @@ const root=path.resolve(__dirname,'..');
  const url=await new Promise((resolve,reject)=>{let s='';const timer=setTimeout(()=>reject(Error('server startup timeout')),10000);child.stdout.on('data',d=>{s+=d;const m=s.match(/http:\/\/127\.0\.0\.1:\d+\/#[\w-]+/);if(m){clearTimeout(timer);resolve(m[0]);}});child.on('error',reject);child.on('exit',()=>reject(Error(stderr.join(''))));});
  browser=await chromium.launch({executablePath:process.env.BROWSER_EXE||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
  const page=await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ let portResponse={ok:true,ports:[{device:'COM2',description:'Bluetooth',sources:['test']},{device:'COM19',description:'USB serial',hwid:'USB VID:PID=1234:5678',sources:['test']}],warnings:[]};
+ await page.route('**/api/ports',route=>route.fulfill({json:portResponse}));
  await page.goto(url);await page.waitForFunction(()=>!document.getElementById('demo').disabled);
+ await page.waitForFunction(()=>document.getElementById('port-count').textContent==='2');
+ await page.locator('#port').fill('COM19');await page.locator('#scan').click();await page.waitForFunction(()=>!document.getElementById('scan').disabled);
+ assert.equal(await page.locator('#port-select option').count(),3); // 输入COM19不能过滤COM2。
+ await page.locator('#port-select').selectOption('COM2');assert.equal(await page.locator('#port').inputValue(),'COM2');
+ portResponse={ok:false,ports:[],warnings:['模拟枚举失败']};await page.locator('#scan').click();await page.waitForFunction(()=>document.getElementById('scan-status').textContent.includes('扫描失败'));assert.equal(await page.locator('#port-select option').count(),3);
+ portResponse={ok:true,ports:[{device:'COM21',description:'New USB device',sources:['test']}],warnings:[]};
+ await page.waitForFunction(()=>document.getElementById('port-count').textContent==='1'); // 自动刷新模拟热插拔。
+ assert.equal(await page.locator('#port').inputValue(),'COM2');assert.equal(await page.locator('#port-select option[value=COM2]').count(),0);
+ await page.unroute('**/api/ports');await page.locator('#scan').click();await page.waitForFunction(()=>!document.getElementById('scan').disabled);
+ await page.locator('.port-discovery details').evaluate(e=>e.open=true);
+ fs.mkdirSync(path.join(root,'build/tests'),{recursive:true});await page.screenshot({path:path.join(root,'build/tests/studio-ports.png'),fullPage:true});
+ await page.locator('.port-discovery details').evaluate(e=>e.open=false);
  await page.locator('#demo').click();await page.waitForFunction(()=>document.getElementById('mode-badge').textContent==='离线模拟');
  assert.equal(await page.locator('#start').isDisabled(),true);
  await page.locator('#target-a').fill('20');await page.locator('#target-b').fill('15');await page.locator('#duration').selectOption('0');await page.locator('#safe').check();await page.locator('#start').click();

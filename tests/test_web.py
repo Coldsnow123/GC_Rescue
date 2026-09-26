@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from c03d_web import Studio
+from c03d_ports import PortScanner
 
 
 class WebTests(unittest.TestCase):
@@ -106,6 +107,13 @@ class WebTests(unittest.TestCase):
         code,body,_=self.request('/api/preferences')
         self.assertEqual(code,200)
         self.assertEqual(json.loads(body),saved)
+
+    def test_ports_route_returns_all_sources_without_opening_serial(self):
+        self.app.port_scanner=PortScanner([('test',lambda:[dict(device='COM2'),dict(device='COM19')])],interval=0)
+        code,body,_=self.request('/api/ports')
+        self.assertEqual(code,200)
+        self.assertEqual([p['device'] for p in json.loads(body)['ports']],['COM2','COM19'])
+        self.assertIsNone(self.app.engine.serial)
 
     def test_csv_recording_and_download(self):
         self.connect()

@@ -29,12 +29,41 @@ function attempt(fn){try{fn();}catch(e){error(e.message);}}
 function setMode(value){mode=value;const pwm=mode===7;$('speed-mode').classList.toggle('selected',!pwm);$('pwm-mode').classList.toggle('selected',pwm);text('target-unit',pwm?'双轮占空比 · 千分比':'双轮目标 · rpm');for(const id of ['target-a','target-b']){$(id).min=pwm?0:-100;$(id).max=pwm?1000:100;$(id).value=0;}document.querySelectorAll('.target-suffix').forEach(e=>e.textContent=pwm?'‰':'rpm');text('limit-hint',pwm?'范围 0～1000；500.5 表示 50.05%。仅正向输出。':'目标范围 −100～100 rpm；A/B 以实际接线为准。');}
 function clearHistory(){samples=[];paused=null;text('pause','暂停显示');}
 function connection(demo){clearHistory();$('safe').checked=false;const args={port:$('port').value.trim(),baud:Number($('baud').value),ttl:Number($('ttl').value),demo};localStorage.setItem('c03d-connection',JSON.stringify(args));act('connect',args);}
-async function scan(){try{const data=await api('/api/ports');$('port-list').replaceChildren(...data.ports.map(p=>{const o=document.createElement('option');o.value=p.device;o.label=p.description;return o;}));if(!$('port').value&&data.ports.length)$('port').value=data.ports[0].device;if(data.error)notify(data.error);else notify(`发现 ${data.ports.length} 个串口`);}catch(e){error(e.message);}}
+let scanBusy=false,knownPorts=[],portsLoaded=false;
+function syncPortSelection(){
+  const typed=$('port').value.trim(),match=knownPorts.find(p=>p.device.toLowerCase()===typed.toLowerCase());
+  $('port-select').value=match?.device||'';
+}
+async function scan(manual=false){
+  if(scanBusy||ended)return;
+  scanBusy=true;render();text('scan-status','正在扫描全部串口…');
+  try{
+    const data=await api('/api/ports');
+    if(data.ok===false)throw Error((data.warnings||[]).join('；')||'系统串口枚举失败');
+    const changed=JSON.stringify(data.ports)!==JSON.stringify(knownPorts)||!portsLoaded;
+    knownPorts=data.ports;portsLoaded=true;
+    if(changed){
+      const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=knownPorts.length?'选择串口（显示全部设备，不按输入内容过滤）':'当前没有枚举到串口，可手动输入端口名';
+      $('port-select').replaceChildren(placeholder,...knownPorts.map(p=>{const o=document.createElement('option');o.value=p.device;o.textContent=`${p.device} · ${p.description}`;return o;}));
+      $('port-details').replaceChildren(...knownPorts.map(p=>{const row=document.createElement('div');row.className='port-item';const title=document.createElement('strong');title.textContent=`${p.device} · ${p.description}`;const detail=document.createElement('p');detail.textContent=[p.manufacturer,p.serial_number&&'SN '+p.serial_number,p.hwid,(p.sources||[]).join(' + ')].filter(Boolean).join(' / ');row.append(title,detail);return row;}));
+    }
+    syncPortSelection();text('port-count',knownPorts.length);
+    const selected=$('port').value.trim(),missing=selected&&!knownPorts.some(p=>p.device.toLowerCase()===selected.toLowerCase());
+    text('scan-status',`发现 ${knownPorts.length} 个串口 · ${new Date().toLocaleTimeString()} 更新`);
+    const messages=[...(data.warnings||[])];if(missing)messages.push(`当前输入 ${selected} 不在本次列表中；保留输入，未自动切换端口。`);
+    text('scan-warning',messages.join('；'));$('scan-warning').classList.toggle('hidden',!messages.length);
+    if(manual)notify(`扫描完成：${knownPorts.length} 个串口`);
+  }catch(e){text('scan-status','扫描失败，已保留上次列表');text('scan-warning',e.message);$('scan-warning').classList.remove('hidden');}
+  finally{scanBusy=false;render();}
+}
+setInterval(()=>{if(!document.hidden&&!ended)scan();},3000);
+
 function render(){
   const connected=!!state.connected,fresh=connected&&state.age!==null&&state.age<.2,v=connected?state.latest:null,working=busy||!!pending,available=owns&&!working&&!ended;
   $('ownership').classList.toggle('hidden',owns||ended);$('stop').disabled=!owns||!connected||ended;
   for(const id of ['connect','demo'])$(id).disabled=!available||connected;
-  for(const id of ['port','baud','ttl','scan','load-config'])$(id).disabled=!available||connected;
+  for(const id of ['port','port-select','baud','ttl','load-config'])$(id).disabled=!available||connected;
+  $('scan').disabled=scanBusy||ended;
   $('connect').classList.toggle('hidden',connected);$('disconnect').classList.toggle('hidden',!connected);$('disconnect').disabled=!owns;
   for(const id of ['hello','query','write-pi','record'])$(id).disabled=!available||!connected;
   // 写参数需要ACK等待，运行中避免打断固定周期目标下发。
@@ -86,8 +115,9 @@ function chart(id,indices){
 function trajectory(){const base=canvasBase('nav-chart');if(!base)return;const [ctx,w,h]=base,data=(paused||samples).filter(s=>!(s[2][31]&1)).map(s=>[s[2][13],s[2][14]]).filter(p=>p.every(Number.isFinite));const xs=data.map(p=>p[0]),ys=data.map(p=>p[1]),xmin=Math.min(0,...xs),xmax=Math.max(.1,...xs),ymin=Math.min(0,...ys),ymax=Math.max(.1,...ys),scale=Math.min((w-80)/(xmax-xmin||1),(h-70)/(ymax-ymin||1))*.85,cx=(xmin+xmax)/2,cy=(ymin+ymax)/2,x=v=>w/2+(v-cx)*scale,y=v=>h/2-(v-cy)*scale;ctx.strokeStyle='#e7eeea';ctx.fillStyle='#95a59a';for(let i=1;i<6;i++){ctx.beginPath();ctx.moveTo(35,h*i/6);ctx.lineTo(w-15,h*i/6);ctx.stroke();}ctx.fillText(`X ${fmt(xmin,2)} … ${fmt(xmax,2)} m · Y ${fmt(ymin,2)} … ${fmt(ymax,2)} m`,35,h-8);ctx.strokeStyle='#198675';ctx.lineWidth=2;ctx.beginPath();data.forEach((p,i)=>i?ctx.lineTo(x(p[0]),y(p[1])):ctx.moveTo(x(p[0]),y(p[1])));ctx.stroke();if(data.length){const p=data.at(-1);ctx.fillStyle='#198675';ctx.beginPath();ctx.arc(x(p[0]),y(p[1]),4,0,Math.PI*2);ctx.fill();}}
 function draw(now){if(ended)return;if(now-lastDraw>100&&!document.hidden){lastDraw=now;if(page==='overview')chart('speed-chart',[0,1,2,3]);if(page==='sensors'){chart('imu-chart',$('sensor-kind').value==='pose'?[10,11,12]:$('sensor-kind').value==='gyro'?[7,8,9]:[4,5,6]);trajectory();}}requestAnimationFrame(draw);}
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.querySelectorAll('[data-page]').forEach(e=>e.classList.toggle('active',e===b));document.querySelectorAll('.page').forEach(e=>e.classList.toggle('active',e.id==='page-'+page));text('page-name',b.childNodes[1].textContent);window.scrollTo(0,0);});
-$('connect').onclick=()=>connection(false);$('demo').onclick=()=>connection(true);$('scan').onclick=scan;$('disconnect').onclick=()=>{$('safe').checked=false;command('disconnect').catch(e=>error(e.message));};
+$('connect').onclick=()=>connection(false);$('demo').onclick=()=>connection(true);$('scan').onclick=()=>scan(true);$('disconnect').onclick=()=>{$('safe').checked=false;command('disconnect').catch(e=>error(e.message));};
 $('stop').onclick=stop;document.addEventListener('keydown',e=>{if(e.key==='Escape'&&owns){e.preventDefault();stop();}});
+$('port-select').onchange=()=>{if($('port-select').value)$('port').value=$('port-select').value;};$('port').oninput=syncPortSelection;
 $('safe').onchange=render;$('speed-mode').onclick=()=>setMode(2);$('pwm-mode').onclick=()=>setMode(7);
 $('target-a').oninput=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;};$('link-wheels').onchange=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;};
 $('start').onclick=()=>attempt(()=>act('start',target()));$('apply').onclick=()=>attempt(()=>act('apply',target()));$('zero').onclick=()=>{ $('target-a').value=$('target-b').value=0;if(state.controlling)attempt(()=>act('apply',target()));else notify('目标已归零，尚未启动');};
