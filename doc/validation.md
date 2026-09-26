@@ -85,3 +85,13 @@ trace_id=mg370-hall-20260926 / host-gui-20260924；result=pass-software；hardwa
 - git diff ec51fdf -- Core f407demo.ioc .vscode tools/build.ps1 cmake为空：未改用户CubeMX生成配置、外设参数、UART和构建入口。上行SendSnapshot与35aa39f基线逐字符相同，仍132B JustFloat。
 - 修改前留档ec51fdf，标签backup/pre-mg370-20260926；原JustFloat下行基线35aa39f与backup/justfloat-v1-20260923保留。远端尚未指定，不推送其他仓库。
 未验证：实际MG370线序/方向、电机电流与驱动热能力、带载PI响应、PWM波形、UART干扰与停车时延、Ubuntu/RK3588实机GUI。当前软件限速100rpm，不代表MG370能力；位置/转向/LED/蜂鸣器任务尚未实现。
+
+## 2026-09-26 网页上位机（当前界面入口）
+
+新增根目录“启动上位机.py”：无需参数，自动打开本机网页。离线体验仅标准库，实物连接只依赖pyserial。五页控制台、Canvas曲线、PI、CSV下载、JSON配置与32路诊断复用既有二进制v2/JustFloat后台。
+
+新增操作完成序号和错误反馈；新增release_control撤销本工具会话及排队操作，只读监视释放不发送STOP。网页后台心跳租约600ms，操作权800ms；单页所有权、令牌/Host/Origin校验，本机环回地址监听。
+
+测试：43项Python测试PASS（原36项及7项真实HTTP+模拟串口测试）。Edge端到端PASS：速度/PWM、修改/归零/STOP、CSV记录及下载、PI ACK、32通道及筛选、页面所有权、隐藏释放停车、无自动恢复、退出；无JS异常。对Canvas像素加有效数据绘图断言，避免只收到数据但不画线。1440px与390px响应式截图在build/tests/studio-*.png。
+
+本轮只改上位机/文档/测试，未改固件、CubeMX、CMake或串口协议。未连接硬件；Ubuntu22.04/RK3588尚未实机验收。

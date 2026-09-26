@@ -152,11 +152,15 @@ class ConsoleEngine:
         self.serial_factory = serial_factory
         self.commands = queue.Queue(maxsize=32)
         self.stop_event = threading.Event()
+        self.release_event = threading.Event()
         self.close_event = threading.Event()
         self.shutdown = threading.Event()
         self.lock = threading.Lock()
         self.ui_beat = time.monotonic()
         self.generation = 0
+        self.operation_id = 0
+        self.completed_id = 0
+        self.completed_error = ""
         self.output = queue.Queue(maxsize=2)
         self.messages = deque(maxlen=80)
         self.samples = deque(maxlen=300)
@@ -190,13 +194,16 @@ class ConsoleEngine:
     def _cancelled(self):
         with self.lock:
             stale = time.monotonic() - self.ui_beat > self.UI_LEASE
-        return stale or self.stop_event.is_set() or self.close_event.is_set() or self.shutdown.is_set()
+        return stale or self.stop_event.is_set() or self.release_event.is_set() or self.close_event.is_set() or self.shutdown.is_set()
 
     def post(self, action, **args):
         with self.lock:
             generation = self.generation
+            self.operation_id += 1
+            operation = self.operation_id
         try:
-            self.commands.put_nowait((generation, action, args))
+            self.commands.put_nowait((generation, operation, action, args))
+            return operation
         except queue.Full:
             self.emergency_stop()
             raise RuntimeError("操作队列已满，已请求停车")
@@ -210,6 +217,12 @@ class ConsoleEngine:
         with self.lock:
             self.generation += 1
         self.close_event.set()
+
+    def release_control(self):
+        """撤销本工具会话和待执行操作；只监视时不干扰其他串口控制者。"""
+        with self.lock:
+            self.generation += 1
+        self.release_event.set()
 
     def close(self):
         self.shutdown.set()
@@ -348,6 +361,11 @@ class ConsoleEngine:
             raise ValueError("未知界面操作")
 
     def step(self):
+        if self.release_event.is_set():
+            try:
+                self._stop("页面释放操作权")
+            finally:
+                self.release_event.clear()
         if self.close_event.is_set():
             try:
                 self._disconnect()
@@ -363,14 +381,24 @@ class ConsoleEngine:
             with self.lock:
                 self.generation += 1
         try:
-            generation, action, args = self.commands.get_nowait()
+            generation, operation, action, args = self.commands.get_nowait()
         except queue.Empty:
             pass
         else:
             with self.lock:
                 current = self.generation
-            if generation == current and not self._cancelled():
-                self._action(action, args)
+            self.completed_error = ""
+            try:
+                if generation == current and not self._cancelled():
+                    self.error = ""
+                    self._action(action, args)
+                else:
+                    self.completed_error = "操作已取消，请重新操作"
+            except Exception as exc:
+                self.completed_error = str(exc)
+                raise
+            finally:
+                self.completed_id = operation
         if not self.client:
             return
         self.client.poll()
@@ -397,6 +425,7 @@ class ConsoleEngine:
         now = time.monotonic()
         snapshot = dict(state=self.state, error=self.error, endpoint=self.endpoint, demo=self.demo,
                         connected=self.client is not None, controlling=self.motion is not None,
+                        completed_id=self.completed_id, completed_error=self.completed_error,
                         latest=self.latest.values if self.latest else None,
                         age=now-self.client.latest_at if self.client and self.client.latest else None,
                         rx_frames=self.rx_frames, rx_bytes=self.rx_bytes, tx_frames=self.tx_frames,

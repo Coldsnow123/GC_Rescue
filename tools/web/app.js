@@ -1,0 +1,103 @@
+'use strict';
+// 页面只编辑目标、展示数据；串口收发和目标续期由 Python 独立线程负责。
+const $=id=>document.getElementById(id), client=crypto.randomUUID();
+let token=location.hash.slice(1)||sessionStorage.getItem('studio-token')||'';
+sessionStorage.setItem('studio-token',token);history.replaceState(null,'',location.pathname);
+let state={},owns=false,ended=false,busy=false,pending=0,mode=2,cursor=0,logCursor=0;
+let samples=[],logLines=[],paused=null,page='overview',lastPoll=0,lastDraw=0,toastTimer,heartbeatBusy=false;
+const fmt=(v,d=1)=>Number.isFinite(v)?v.toFixed(d):'—';
+const text=(id,value)=>$(id).textContent=value;
+function notify(message){text('toast',message);$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),3500);}
+function error(message){text('banner',message);$('banner').classList.remove('hidden');}
+async function api(path,data,keepalive=false){
+  const r=await fetch(path,{method:data?'POST':'GET',headers:{'X-Studio-Token':token,...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined,signal:keepalive?undefined:AbortSignal.timeout(2500),keepalive});
+  const body=await r.json();if(!r.ok)throw Error(body.error||`HTTP ${r.status}`);return body;
+}
+const command=(action,args={},keepalive=false)=>api('/api/command',{client,action,args},keepalive);
+async function act(action,args={}){
+  if(busy||pending)return;busy=true;render();
+  try{const r=await command(action,args);pending=r.operation||0;if(!pending)notify('操作已提交');$('banner').classList.add('hidden');}
+  catch(e){error(e.message);}finally{busy=false;render();}
+}
+async function stop(){
+  $('safe').checked=false;pending=0;busy=false;
+  try{await command('stop');text('command-feedback','停车请求已发送，请观察底盘反馈');}catch(e){error(e.message);}render();
+}
+function number(id,min,max){const raw=$(id).value,v=Number(raw);if(!raw.trim()||!Number.isFinite(v)||v<min||v>max)throw Error(`${$(id).closest('label')?.childNodes[0]?.textContent.trim()||id} 应在 ${min}～${max} 之间`);return v;}
+function target(){return {command:mode,a:number('target-a',mode===2?-100:0,mode===2?100:1000),b:number('target-b',mode===2?-100:0,mode===2?100:1000),period:number('period',.005,.1),duration:number('duration',0,3600)};}
+function attempt(fn){try{fn();}catch(e){error(e.message);}}
+function setMode(value){mode=value;const pwm=mode===7;$('speed-mode').classList.toggle('selected',!pwm);$('pwm-mode').classList.toggle('selected',pwm);text('target-unit',pwm?'双轮占空比 · 千分比':'双轮目标 · rpm');for(const id of ['target-a','target-b']){$(id).min=pwm?0:-100;$(id).max=pwm?1000:100;$(id).value=0;}document.querySelectorAll('.target-suffix').forEach(e=>e.textContent=pwm?'‰':'rpm');text('limit-hint',pwm?'范围 0～1000；500.5 表示 50.05%。仅正向输出。':'目标范围 −100～100 rpm；A/B 以实际接线为准。');}
+function clearHistory(){samples=[];paused=null;text('pause','暂停显示');}
+function connection(demo){clearHistory();$('safe').checked=false;const args={port:$('port').value.trim(),baud:Number($('baud').value),ttl:Number($('ttl').value),demo};localStorage.setItem('c03d-connection',JSON.stringify(args));act('connect',args);}
+async function scan(){try{const data=await api('/api/ports');$('port-list').replaceChildren(...data.ports.map(p=>{const o=document.createElement('option');o.value=p.device;o.label=p.description;return o;}));if(!$('port').value&&data.ports.length)$('port').value=data.ports[0].device;if(data.error)notify(data.error);else notify(`发现 ${data.ports.length} 个串口`);}catch(e){error(e.message);}}
+function render(){
+  const connected=!!state.connected,fresh=connected&&state.age!==null&&state.age<.2,v=connected?state.latest:null,working=busy||!!pending,available=owns&&!working&&!ended;
+  $('ownership').classList.toggle('hidden',owns||ended);$('stop').disabled=!owns||!connected||ended;
+  for(const id of ['connect','demo'])$(id).disabled=!available||connected;
+  for(const id of ['port','baud','ttl','scan','load-config'])$(id).disabled=!available||connected;
+  $('connect').classList.toggle('hidden',connected);$('disconnect').classList.toggle('hidden',!connected);$('disconnect').disabled=!owns;
+  for(const id of ['hello','query','write-pi','record'])$(id).disabled=!available||!connected;
+  // 写参数需要ACK等待，运行中避免打断固定周期目标下发。
+  for(const id of ['write-pi','hello','query'])$(id).disabled||=!!state.controlling;
+  $('start').disabled=!available||!fresh||state.controlling||!$('safe').checked||!!v?.[20];
+  $('apply').disabled=!available||!fresh||!state.controlling;
+  $('zero').disabled=!available||!connected;
+  for(const id of ['exit','exit-help'])$(id).disabled=!owns||ended;
+  text('mode-badge',connected?(state.demo?'离线模拟':'设备已连接'):'未连接');$('mode-badge').className='badge'+(connected?(state.demo?' demo':' live'):'');
+  text('connection-title',connected?state.endpoint:'连接你的底盘');text('rpm-a',fmt(v?.[0]));text('rpm-b',fmt(v?.[1]));
+  text('mps-a',v?`${fmt(v[0]*Math.PI*.065/60,3)} m/s`:'等待反馈');text('mps-b',v?`${fmt(v[1]*Math.PI*.065/60,3)} m/s`:'等待反馈');
+  text('armed',!connected?'待连接':!fresh?'反馈超时':state.controlling?'运行中':v?.[20]?'已使能':'已停机');text('control-state',state.state||'连接后不会自动转动');
+  text('age',connected&&state.age!==null?fmt(state.age*1000,0):'—');text('fps',connected?`${fmt(state.fps,0)} 帧/秒`:'等待遥测');
+  text('endpoint',state.endpoint||'暂无连接');text('uptime',v?new Date(v[19]*1000).toISOString().slice(11,19):'00:00:00');
+  const ack=v?`SEQ ${v[21]} · CMD ${v[22]} · STATUS ${v[23]}`:'尚无应答';text('ack-short',ack);text('ack-full',`ACK：${ack}`);text('last-tx',state.last_tx||'等待命令');
+  text('record',state.record_path?'结束并保存':'开始记录');text('record-state',state.record_path?`正在记录 · ${state.record_rows} 帧 · CSV`:'CSV 保留时间戳与全部 32 路遥测。');
+  text('plot-caption',paused?'Ⅱ 显示已暂停 · 控制与记录继续':fresh?'● 实时遥测 · '+(state.demo?'模拟数据':'设备数据'):'● 等待有效遥测');$('chart-empty').classList.toggle('hidden',samples.length>0);
+  text('footer-status',ended?'后台已退出':`${owns?'本页可操作':'监视模式'} · ${state.state||'准备中'}`);
+  if(working)text('command-feedback','正在处理，请等待命令应答…');
+  text('link-stats',`RX ${state.rx_frames||0} 帧 / ${state.rx_bytes||0} B　　TX ${state.tx_frames||0} 帧 / ${state.tx_bytes||0} B　　序号间隙 ${state.gaps||0}　　解析丢弃 ${state.discarded||0} B　　会话 ${state.session??'无'}`);
+  const channels=state.channels||[];if($('telemetry').children.length!==channels.length){$('telemetry').replaceChildren(...channels.map((name,i)=>{const tr=document.createElement('tr');for(const value of [String(i).padStart(2,'0'),name,'—']){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));}
+  Array.from($('telemetry').children).forEach((tr,i)=>{tr.lastChild.textContent=v?Number(v[i]).toPrecision(6):'—';tr.hidden=!`${i} ${channels[i]}`.toLowerCase().includes($('filter').value.toLowerCase());});
+  const sensor=$('sensor-kind').value,indices=sensor==='pose'?[10,11,12]:sensor==='gyro'?[7,8,9]:[4,5,6],names=sensor==='pose'?['Pitch','Roll','Yaw']:['X','Y','Z'];
+  ['sensor-la','sensor-lb','sensor-lc'].forEach((id,i)=>text(id,names[i]));text('imu-values',names.map((n,i)=>`${n} ${fmt(v?.[indices[i]],3)}`).join('   /   '));text('nav-values',`X ${fmt(v?.[13],3)} m / Y ${fmt(v?.[14],3)} m`);
+  const files=state.recordings||[];if($('downloads').dataset.files!==files.join(',')){$('downloads').dataset.files=files.join(',');$('downloads').replaceChildren(...files.slice(-3).map(name=>{const b=document.createElement('button');b.textContent='↓ '+name;b.onclick=()=>downloadRecording(name);return b;}));}
+}
+async function poll(){
+  if(ended)return;
+  try{const next=await api(`/api/state?cursor=${cursor}&log=${logCursor}`);lastPoll=performance.now();const wasControlling=state.controlling;state=next;owns=state.owner===client;
+    for(const s of state.samples){cursor=s[0];samples.push(s);}samples=samples.slice(-3000);
+    for(const l of state.logs){logCursor=l[0];logLines.push(`${l[1]}  ${l[2]}`);}logLines=logLines.slice(-500);if(state.logs.length){text('logs',logLines.join('\n'));$('logs').scrollTop=$('logs').scrollHeight;}
+    if(pending&&state.completed_id>=pending){pending=0;text('command-feedback',state.completed_error||'操作完成，请观察反馈');if(state.completed_error)error(state.completed_error);}
+    if(wasControlling&&!state.controlling){$('safe').checked=false;text('command-feedback','本次运行已结束，重新运行需再次确认');}
+    if(state.error)error(state.error);render();
+  }catch(e){error('后台通信中断：'+e.message);owns=false;$('safe').checked=false;render();}finally{if(!ended)setTimeout(poll,100);}
+}
+setInterval(async()=>{if(ended||!owns||document.hidden||heartbeatBusy)return;heartbeatBusy=true;try{await command('heartbeat');}catch{owns=false;render();}finally{heartbeatBusy=false;}},150);
+function download(data,name,type){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
+async function downloadRecording(name){try{const r=await fetch('/api/recording/'+encodeURIComponent(name),{headers:{'X-Studio-Token':token}});if(!r.ok)throw Error((await r.json()).error);download(await r.blob(),name,'text/csv');}catch(e){error(e.message);}}
+function canvasBase(id){const c=$(id),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(!r.width||!r.height)return null;c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);const ctx=c.getContext('2d');ctx.scale(dpr,dpr);ctx.font='10px Segoe UI, Microsoft YaHei';return [ctx,r.width,r.height];}
+function chart(id,indices){
+  const base=canvasBase(id);if(!base)return;const [ctx,w,h]=base,data=paused||samples,windowS=Number($('time-window').value),end=data.at(-1)?.[1]||0,begin=end-windowS,shown=data.filter(s=>s[1]>=begin),left=43,right=w-14,top=16,bottom=h-29;
+  const values=shown.flatMap(s=>indices.map(i=>s[2][i])).filter(Number.isFinite);let lo=Math.min(0,...values),hi=Math.max(1,...values),pad=Math.max(1,(hi-lo)*.12);lo-=pad;hi+=pad;
+  const x=t=>left+(t-begin)/windowS*(right-left),y=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);
+  ctx.lineWidth=1;ctx.strokeStyle='#eaf0eb';ctx.fillStyle='#94a499';for(let i=0;i<5;i++){const yy=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(right,yy);ctx.stroke();ctx.textAlign='right';ctx.fillText(((hi-(hi-lo)*i/4)).toFixed(hi-lo<10?1:0),left-8,yy+3);}
+  for(let i=0;i<5;i++){ctx.textAlign='center';ctx.fillText(`${Math.round(-windowS+windowS*i/4)}s`,left+(right-left)*i/4,h-8);}
+  const colors=['#188775','#cd8a48','#7da4ad','#b9a77e'];ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();indices.forEach((index,n)=>{ctx.strokeStyle=colors[n];ctx.lineWidth=n<2?1.9:1.2;ctx.setLineDash(n>1&&id==='speed-chart'?[5,4]:[]);ctx.beginPath();let open=false;for(const s of shown){const v=s[2][index];if(!Number.isFinite(v)||(s[2][31]&1)){open=false;continue;}if(open)ctx.lineTo(x(s[1]),y(v));else ctx.moveTo(x(s[1]),y(v));open=true;}ctx.stroke();});ctx.restore();
+}
+function trajectory(){const base=canvasBase('nav-chart');if(!base)return;const [ctx,w,h]=base,data=(paused||samples).filter(s=>!(s[2][31]&1)).map(s=>[s[2][13],s[2][14]]).filter(p=>p.every(Number.isFinite));const xs=data.map(p=>p[0]),ys=data.map(p=>p[1]),xmin=Math.min(0,...xs),xmax=Math.max(.1,...xs),ymin=Math.min(0,...ys),ymax=Math.max(.1,...ys),scale=Math.min((w-80)/(xmax-xmin||1),(h-70)/(ymax-ymin||1))*.85,cx=(xmin+xmax)/2,cy=(ymin+ymax)/2,x=v=>w/2+(v-cx)*scale,y=v=>h/2-(v-cy)*scale;ctx.strokeStyle='#e7eeea';ctx.fillStyle='#95a59a';for(let i=1;i<6;i++){ctx.beginPath();ctx.moveTo(35,h*i/6);ctx.lineTo(w-15,h*i/6);ctx.stroke();}ctx.fillText(`X ${fmt(xmin,2)} … ${fmt(xmax,2)} m · Y ${fmt(ymin,2)} … ${fmt(ymax,2)} m`,35,h-8);ctx.strokeStyle='#198675';ctx.lineWidth=2;ctx.beginPath();data.forEach((p,i)=>i?ctx.lineTo(x(p[0]),y(p[1])):ctx.moveTo(x(p[0]),y(p[1])));ctx.stroke();if(data.length){const p=data.at(-1);ctx.fillStyle='#198675';ctx.beginPath();ctx.arc(x(p[0]),y(p[1]),4,0,Math.PI*2);ctx.fill();}}
+function draw(now){if(ended)return;if(now-lastDraw>100&&!document.hidden){lastDraw=now;if(page==='overview')chart('speed-chart',[0,1,2,3]);if(page==='sensors'){chart('imu-chart',$('sensor-kind').value==='pose'?[10,11,12]:$('sensor-kind').value==='gyro'?[7,8,9]:[4,5,6]);trajectory();}}requestAnimationFrame(draw);}
+document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.querySelectorAll('[data-page]').forEach(e=>e.classList.toggle('active',e===b));document.querySelectorAll('.page').forEach(e=>e.classList.toggle('active',e.id==='page-'+page));text('page-name',b.childNodes[1].textContent);window.scrollTo(0,0);});
+$('connect').onclick=()=>connection(false);$('demo').onclick=()=>connection(true);$('scan').onclick=scan;$('disconnect').onclick=()=>{$('safe').checked=false;command('disconnect').catch(e=>error(e.message));};
+$('stop').onclick=stop;document.addEventListener('keydown',e=>{if(e.key==='Escape'&&owns){e.preventDefault();stop();}});
+$('safe').onchange=render;$('speed-mode').onclick=()=>setMode(2);$('pwm-mode').onclick=()=>setMode(7);
+$('target-a').oninput=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;};$('link-wheels').onchange=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;};
+$('start').onclick=()=>attempt(()=>act('start',target()));$('apply').onclick=()=>attempt(()=>act('apply',target()));$('zero').onclick=()=>{ $('target-a').value=$('target-b').value=0;if(state.controlling)attempt(()=>act('apply',target()));else notify('目标已归零，尚未启动');};
+$('write-pi').onclick=()=>attempt(()=>act('pi',{kp:number('kp',0,100),ki:number('ki',0,100)}));$('hello').onclick=()=>act('hello');$('query').onclick=()=>act('status');$('record').onclick=()=>act(state.record_path?'record_stop':'record');
+$('pause').onclick=()=>{paused=paused?null:samples.slice();text('pause',paused?'继续显示':'暂停显示');render();};$('clear').onclick=()=>{clearHistory();render();};$('filter').oninput=render;
+$('export-log').onclick=()=>download(logLines.join('\n'),'c03d-events.txt','text/plain;charset=utf-8');
+$('save-config').onclick=()=>attempt(()=>download(JSON.stringify({version:1,port:$('port').value,baud:Number($('baud').value),ttl:Number($('ttl').value),mode,...target(),kp:number('kp',0,100),ki:number('ki',0,100)},null,2),'c03d-config.json','application/json'));
+$('load-config').onclick=()=>$('config-file').click();$('config-file').onchange=async()=>{try{if(state.connected)throw Error('请先断开连接');const f=$('config-file').files[0];if(!f)return;if(f.size>8192)throw Error('配置文件过大');const c=JSON.parse(await f.text());if(c.version!==1||![2,7].includes(c.mode)||![115200,921600].includes(c.baud)||![150,250,400].includes(c.ttl)||typeof c.port!=='string')throw Error('配置格式无效');const ranges={a:[c.mode===2?-100:0,c.mode===2?100:1000],b:[c.mode===2?-100:0,c.mode===2?100:1000],kp:[0,100],ki:[0,100]};for(const [k,[a,b]] of Object.entries(ranges))if(!Number.isFinite(c[k])||c[k]<a||c[k]>b)throw Error('配置参数无效：'+k);if(![0,5,10,30].includes(c.duration)||![.01,.02,.05,.1].includes(c.period))throw Error('时长或周期无效');setMode(c.mode);for(const id of ['port','baud','ttl','kp','ki','duration','period'])$(id).value=c[id];$('target-a').value=c.a;$('target-b').value=c.b;$('safe').checked=false;notify('配置已导入，未连接或运行');}catch(e){error(e.message);}finally{$('config-file').value='';}};
+$('claim').onclick=async()=>{try{await command('claim');owns=true;render();}catch(e){error(e.message);}};
+async function exit(){try{await command('exit');ended=true;owns=false;state={};render();text('banner','上位机已退出，可以关闭此页面。再次运行 Python 文件即可重开。');$('banner').classList.remove('hidden');}catch(e){error(e.message);}}$('exit').onclick=$('exit-help').onclick=exit;
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&owns){$('safe').checked=false;command('release',{},true).catch(()=>{});owns=false;render();}});
+window.addEventListener('pagehide',()=>{if(owns)command('release',{},true).catch(()=>{});});
+(async()=>{try{const c=await api('/api/preferences');if(c){$('port').value=c.port||'';if([115200,921600].includes(c.baud))$('baud').value=c.baud;if([150,250,400].includes(c.ttl))$('ttl').value=c.ttl;}}catch{}try{await command('claim');owns=true;}catch(e){error(e.message);}render();poll();scan();requestAnimationFrame(draw);})();
