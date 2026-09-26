@@ -17,8 +17,12 @@
 /* 按实物校准：电机极性与编码器极性是两项独立配置。 */
 #define MOTOR_A_DIRECTION         1
 #define MOTOR_B_DIRECTION         1
-#define ENCODER_A_DIRECTION       1
+/* 2026-09-27实测：A正PWM时TIM2递减；反转反馈使正驱动对应正rpm。 */
+#define ENCODER_A_DIRECTION      -1
 #define ENCODER_B_DIRECTION       1
+
+/* AT8236：运行时用驱动/刹车慢衰减；零目标仍为00滑行停机。 */
+#define MOTOR_PWM_SLOW_DECAY       1
 
 /* 低速调试起点，未经带载整定；Ki为每个5ms周期的离散积分系数。 */
 #define MOTOR_DEFAULT_KP          2.0f

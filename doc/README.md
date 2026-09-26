@@ -6,6 +6,7 @@
 
 ## 从这里开始
 
+- [AT8236驱动异常实测：反馈方向、快慢衰减、修复结果](at8236_motor_debug.md)
 - [MG370电机适配与简化速度环阅读指南](mg370_motor_control.md)
 - [图形化上位机：安装、连接、控制、曲线和CSV](host_gui.md)
 - [VOFA+调试指令手册：当前8条指令、固定查询/STOP按钮、动态控制边界与排错](vofa_debug_commands.md)

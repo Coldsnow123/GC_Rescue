@@ -21,13 +21,21 @@ static void init(unsigned mode_a, unsigned mode_b) {
     htim2.arr=UINT32_MAX;htim3.arr=65535;
     encoder_init();
 }
-static void move(int a, int b) {
+static void raw_move(int a, int b) {
     htim2.counter+=(uint32_t)a;
     htim3.counter=(htim3.counter+(uint32_t)b)&65535;
     Encoder_update();
 }
+/* 以下通用距离/回绕测试按逻辑方向移动；实测极性单独断言。 */
+static void move(int a, int b) {
+    raw_move(a*ENCODER_A_DIRECTION,b*ENCODER_B_DIRECTION);
+}
 static void near(float a,float b) { assert(fabsf(a-b)<0.002f); }
 int main(void) {
+    /* 实机A正PWM导致TIM2递减，修正后必须报告正rpm与正里程。 */
+    init(TIM_ENCODERMODE_TI1,TIM_ENCODERMODE_TI1);
+    raw_move(-8,0);assert(enc_a.count==8);assert(enc_a.speed_rpm>0.0f);
+    encoder_init();raw_move(8,0);assert(enc_a.count==-8);assert(enc_a.speed_rpm<0.0f);
     init(TIM_ENCODERMODE_TI1,TIM_ENCODERMODE_TI2);assert(Encoder_IsReady());
     assert(Encoder_GetCountsPerTurn(0)==832&&Encoder_GetCountsPerTurn(1)==832);
     move(-1,1);assert(enc_a.count==-1&&enc_b.count==1);

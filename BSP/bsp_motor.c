@@ -32,6 +32,41 @@ void motor_set(MOTOR_ID motor, float duty)
     if (duty >  MOTOR_DUTY_MAX) duty =  MOTOR_DUTY_MAX;
     if (duty < -MOTOR_DUTY_MAX) duty = -MOTOR_DUTY_MAX;
 
+    if (duty == 0.0f) {
+        if (motor == MOTORA) {
+            __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, 0);
+            __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, 0);
+        } else {
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, 0);
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, 0);
+        }
+        return;
+    }
+
+#if MOTOR_PWM_SLOW_DECAY
+    /* AT8236手册第5页：11为刹车续流，10/01为驱动。
+     * 正方向端恒高，另一端输出(1-D)占空比，实际驱动时间仍为D。
+     * A: 正方向PB8=IN2，PB9=IN1；B: 正方向PE5=IN1，PE6=IN2。
+     * 不能把D直接写给另一端，否则用户占空比会反转。 */
+    float brake = MOTOR_DUTY_MAX - fabsf(duty);
+    if (motor == MOTORA) {
+        if (duty > 0.0f) {
+            __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, Motor_Compare(&htim10, MOTOR_DUTY_MAX));
+            __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, Motor_Compare(&htim11, brake));
+        } else {
+            __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, Motor_Compare(&htim11, MOTOR_DUTY_MAX));
+            __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, Motor_Compare(&htim10, brake));
+        }
+    } else {
+        if (duty > 0.0f) {
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, MOTOR_DUTY_MAX));
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, brake));
+        } else {
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, MOTOR_DUTY_MAX));
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, brake));
+        }
+    }
+#else
     if (motor == MOTORA) {
         if (duty >= 0) {
             __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, 0);
@@ -49,6 +84,7 @@ void motor_set(MOTOR_ID motor, float duty)
             __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, -duty));
         }
     }
+#endif
 }
 
 void motor_stop(void)

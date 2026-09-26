@@ -105,3 +105,20 @@ trace_id=mg370-hall-20260926 / host-gui-20260924；result=pass-software；hardwa
 本机枚举实测8口：COM3/4/5/6/8/11/16/19，其中COM8为CH340、COM19为USB串行设备，其余为系统报告的蓝牙串口。未打开任何实物端口；枚举到蓝牙条目不代表远端蓝牙设备在线。
 
 50项Python测试通过，包含6项扫描逻辑和HTTP枚举测试。Edge端到端验证候选列表不被输入过滤、选择回填、失败保留、自动热插拔列表更新、手工输入保留，以及原控制/CSV/PI/停车全流程。热插拔场景用HTTP测试数据模拟，未做实物插拔。页面关闭取消扫描请求的Windows ConnectionAbortedError已处理，重跑8项HTTP与浏览器流程通过。证据：build/logs/ports-*-tests.log，build/tests/studio-ports.png。
+
+## 实机启动与COM19定位（2026-09-26）
+trace_id=dap-startup-20260926；result=pass-live-telemetry；用户授权DAP/串口调试。
+
+当前Debug ELF路径正确，但首次OpenOCD verify_image发现板内Flash与该ELF大量不一致，复位向量起即有差异。此证据只证明当时芯片内容不是当前文件，不能证明用户具体选择了哪个旧文件或哪一步下载操作失败。旧PC=0x0800375e，不用新ELF映射解释旧固件。
+
+先通过DAP备份512KiB Flash到build/backups/dap-20260926/flash-before.bin，之后用program build/Debug/c03d-rescue-demo.elf verify reset exit烧录，返回Verified OK。未修改本轮用户新增LED/buzzer源码、CubeMX配置或电机目标。
+
+烧录后PC=0x08005dde，用当前ELF解析为main.c:142主循环；GPIOE ODR bit8=0、GPIOA ODR bit8=1，对应当前LED/蜂鸣器开启输出。寄存器不等于光/声音实测，物理效果由用户观察。
+
+COM19 115200只读采集2秒100帧32通道JustFloat，921600错误字节无有效帧；最终恢复115200再次采集1秒49帧并发送HELLO，ACK=[64873,1,0]，armed=false，port=0(USART2)，magic3030，flags0。IMU三轴加速度约[0.306,-0.055,0.945]g，确认这次启动已通过IMU_Init，未卡Error_Handler。未发送RUN/速度/PWM命令。DAP已恢复运行，串口已关闭释放。
+
+ELF SHA256=57CBDBD645A059733B4A0407933003CF833300B4FAD29492C379D9F3A4E7F546。证据：build/logs/dap-initial-state.log、dap-flash-verify.log、dap-backup.log、dap-program-current.log、dap-after-program.log、dap-serial-confirm.log。
+
+
+## AT8236实机修复（2026-09-27）
+trace_id=at8236-mg370-20260927 | 当前ELF已烧录Verified OK；A唯一电机12V悬空。前快衰减30/50%=0、70%=-131.07、90%=-268.45rpm。改A反馈-1和AT8236慢衰减后，同档为96.27/165.69/234.01/302.34rpm，仍10kHz。20/50/80/-30rpm各4秒，末1秒均值20.16/50.04/79.98/-30.17rpm。四套native含102命令PASS，独立Verifier再编译PASS；用户要求后每次转动前SAPI语音播报。收尾STOP armed=false。详见at8236_motor_debug.md与build/logs/at8236-*。
