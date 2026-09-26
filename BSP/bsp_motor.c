@@ -1,5 +1,6 @@
 #include "bsp_motor.h"
 #include <math.h>
+#include "motor_config.h"
 
 extern TIM_HandleTypeDef htim9, htim10, htim11;
 
@@ -25,22 +26,24 @@ void motor_init(void)
 
 void motor_set(MOTOR_ID motor, float duty)
 {
+    if (motor != MOTORA && motor != MOTORB) { return; }
+    duty *= motor == MOTORA ? MOTOR_A_DIRECTION : MOTOR_B_DIRECTION;
     if (!isfinite(duty)) { duty = 0.0f; }
     if (duty >  MOTOR_DUTY_MAX) duty =  MOTOR_DUTY_MAX;
     if (duty < -MOTOR_DUTY_MAX) duty = -MOTOR_DUTY_MAX;
 
     if (motor == MOTORA) {
         if (duty >= 0) {
-            __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, Motor_Compare(&htim10, duty));
             __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, 0);
+            __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, Motor_Compare(&htim10, duty));
         } else {
             __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, Motor_Compare(&htim11, -duty));
         }
     } else {  // MOTORB
         if (duty >= 0) {
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, duty));
             __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, 0);
+            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, duty));
         } else {
             __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, -duty));

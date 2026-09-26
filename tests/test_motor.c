@@ -54,6 +54,8 @@ int main(void)
     check_outputs(0, 16800, 16800, 0);
     motor_set(MOTORA, 1); motor_set(MOTORB, -1);
     check_outputs(16, 0, 0, 16);
+    motor_set((MOTOR_ID)2, 500);
+    check_outputs(16, 0, 0, 16);
     motor_stop(); check_outputs(0, 0, 0, 0);
 
     /* 每路读取自己的ARR，避免把TIM10周期错误套给TIM11/TIM9。 */

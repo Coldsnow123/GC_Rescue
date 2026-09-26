@@ -1,0 +1,188 @@
+/* 本文件负责控制状态与保护；PI公式请看speed_pi.c。对外API沿用原工程命名。 */
+#include "speed_pi.h"
+#include <math.h>
+
+typedef enum { CONTROL_SPEED, CONTROL_PWM } ControlMode;
+typedef enum { LOCAL_WATCHDOG, BOARD_DEADLINE } DeadlineMode;
+static SpeedPI pi_a, pi_b;
+static volatile uint8_t enabled, timed_out;
+static volatile ControlMode mode;
+static volatile float target_a, target_b;
+static volatile uint32_t last_command_tick, target_deadline_tick;
+
+/* 主循环写目标与TIM4读取之间，必须原子更新两个轮子、模式和有效期。 */
+static uint32_t Lock(void)
+{
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    return mask;
+}
+static void Unlock(uint32_t mask)
+{
+    if (mask == 0U) { __enable_irq(); }
+}
+static uint8_t ExpiredAt(uint32_t now)
+{
+    return enabled && ((uint32_t)(now - last_command_tick) >= MOTOR_COMMAND_TIMEOUT_MS ||
+                       (int32_t)(now - target_deadline_tick) >= 0);
+}
+static uint8_t ValidDeadline(uint32_t deadline, uint32_t now)
+{
+    int32_t remaining = (int32_t)(deadline - now);
+    return remaining > 0 && remaining <= (int32_t)MOTOR_DEADLINE_MAX_MS;
+}
+static void ClearTargets(void)
+{
+    target_a = target_b = 0.0f;
+    mode = CONTROL_SPEED;
+    SpeedPI_Reset(&pi_a);
+    SpeedPI_Reset(&pi_b);
+}
+/* 调用者已关中断，或位于TIM4；STOP和超时都清除历史目标。 */
+static void StopLocked(uint8_t timeout)
+{
+    enabled = 0U;
+    timed_out = timeout;
+    ClearTargets();
+    motor_stop();
+}
+static void EnableLocked(uint32_t now, uint32_t deadline)
+{
+    StopLocked(0U);
+    last_command_tick = now;
+    target_deadline_tick = deadline;
+    enabled = 1U;
+}
+void SpeedPI_ControlInit(void)
+{
+    SpeedPI_Init(&pi_a, MOTOR_DEFAULT_KP, MOTOR_DEFAULT_KI, MOTOR_SPEED_PWM_LIMIT);
+    SpeedPI_Init(&pi_b, MOTOR_DEFAULT_KP, MOTOR_DEFAULT_KI, MOTOR_SPEED_PWM_LIMIT);
+    StopLocked(0U);
+    last_command_tick = HAL_GetTick();
+    target_deadline_tick = last_command_tick;
+}
+void SpeedPI_SetEnabled(uint8_t value)
+{
+    uint32_t mask = Lock();
+    uint32_t now = HAL_GetTick();
+    if (value && Encoder_IsReady()) {
+        EnableLocked(now, now + MOTOR_COMMAND_TIMEOUT_MS);
+    } else {
+        StopLocked(0U);
+    }
+    Unlock(mask);
+}
+uint8_t SpeedPI_TryEnableUntil(uint32_t deadline)
+{
+    uint32_t mask = Lock();
+    uint32_t now = HAL_GetTick();
+    uint8_t accepted = !enabled && Encoder_IsReady() && ValidDeadline(deadline, now);
+    if (accepted) { EnableLocked(now, deadline); }
+    Unlock(mask);
+    return accepted;
+}
+void SpeedPI_DisarmTimeout(void)
+{
+    uint32_t mask = Lock();
+    StopLocked(1U);
+    Unlock(mask);
+}
+uint8_t SpeedPI_CommandExpired(void) { return ExpiredAt(HAL_GetTick()); }
+uint8_t SpeedPI_IsEnabled(void) { return enabled; }
+uint8_t SpeedPI_HasTimedOut(void) { return timed_out; }
+uint8_t SpeedPI_IsPwmMode(void) { return mode == CONTROL_PWM; }
+
+static uint8_t ValidTarget(float a, float b, ControlMode requested_mode)
+{
+    if (!isfinite(a) || !isfinite(b)) { return 0U; }
+    if (requested_mode == CONTROL_PWM) {
+        return a >= 0.0f && a <= MOTOR_DUTY_MAX && b >= 0.0f && b <= MOTOR_DUTY_MAX;
+    }
+    return fabsf(a) <= MOTOR_SPEED_LIMIT_RPM && fabsf(b) <= MOTOR_SPEED_LIMIT_RPM;
+}
+static uint8_t SetTarget(float a, float b, ControlMode requested_mode,
+                         DeadlineMode deadline_mode, uint32_t deadline)
+{
+    if (!ValidTarget(a, b, requested_mode)) { return 0U; }
+    uint32_t mask = Lock();
+    uint32_t now = HAL_GetTick();
+    if (ExpiredAt(now)) { StopLocked(1U); }
+    if (!enabled || (deadline_mode == BOARD_DEADLINE && !ValidDeadline(deadline, now))) {
+        Unlock(mask);
+        return 0U;
+    }
+    if (mode != requested_mode) {
+        ClearTargets();
+        motor_stop();
+        mode = requested_mode;
+    }
+    target_a = a;
+    target_b = b;
+    last_command_tick = now;
+    target_deadline_tick = deadline_mode == BOARD_DEADLINE ? deadline : now + MOTOR_COMMAND_TIMEOUT_MS;
+    Unlock(mask);
+    return 1U;
+}
+uint8_t SpeedPI_TrySetTarget(float a, float b)
+{
+    return SetTarget(a, b, CONTROL_SPEED, LOCAL_WATCHDOG, 0U);
+}
+uint8_t SpeedPI_TrySetPwm(float a, float b)
+{
+    return SetTarget(a, b, CONTROL_PWM, LOCAL_WATCHDOG, 0U);
+}
+uint8_t SpeedPI_TrySetTargetUntil(float a, float b, uint32_t deadline)
+{
+    return SetTarget(a, b, CONTROL_SPEED, BOARD_DEADLINE, deadline);
+}
+uint8_t SpeedPI_TrySetPwmUntil(float a, float b, uint32_t deadline)
+{
+    return SetTarget(a, b, CONTROL_PWM, BOARD_DEADLINE, deadline);
+}
+void SpeedPI_SetTarget(float a, float b) { (void)SpeedPI_TrySetTarget(a, b); }
+void SpeedPI_GetTarget(float *a, float *b)
+{
+    uint32_t mask = Lock();
+    if (a) { *a = mode == CONTROL_SPEED ? target_a : 0.0f; }
+    if (b) { *b = mode == CONTROL_SPEED ? target_b : 0.0f; }
+    Unlock(mask);
+}
+void SpeedPI_SetGains(float kp, float ki)
+{
+    if (!isfinite(kp) || !isfinite(ki) || kp < 0.0f || kp > 100.0f || ki < 0.0f || ki > 100.0f) { return; }
+    uint32_t mask = Lock();
+    pi_a.kp = pi_b.kp = kp;
+    pi_a.ki = pi_b.ki = ki;
+    Unlock(mask);
+}
+/* 零目标采用撤销该轮驱动，不做驻车保持，避免旧PI输出继续推车。 */
+static float WheelOutput(SpeedPI *pi, float target, float measured)
+{
+    if (target == 0.0f) {
+        SpeedPI_Reset(pi);
+        return 0.0f;
+    }
+    return SpeedPI_Update(pi, target, measured);
+}
+
+/* TIM4每5ms调用：1测速，2保护，3计算，4输出。 */
+void SpeedPI_ControlTick(void)
+{
+    Encoder_update();
+    if (ExpiredAt(HAL_GetTick()) || !Encoder_IsReady() ||
+        !isfinite(enc_a.speed_rpm) || !isfinite(enc_b.speed_rpm)) {
+        StopLocked(1U);
+    }
+    if (!enabled) { motor_stop(); return; }
+
+    float duty_a, duty_b;
+    if (mode == CONTROL_PWM) {
+        duty_a = target_a;
+        duty_b = target_b;
+    } else {
+        duty_a = WheelOutput(&pi_a, target_a, enc_a.speed_rpm);
+        duty_b = WheelOutput(&pi_b, target_b, enc_b.speed_rpm);
+    }
+    motor_set(MOTORA, duty_a);
+    motor_set(MOTORB, duty_b);
+}

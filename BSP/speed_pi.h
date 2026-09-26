@@ -1,13 +1,16 @@
 #ifndef _SPEED_PI_H_
 #define _SPEED_PI_H_
 #include "bsp_system.h"
-#define SPEED_PI_COMMAND_TIMEOUT_MS 500U
+#include "motor_config.h"
+#define SPEED_PI_COMMAND_TIMEOUT_MS MOTOR_COMMAND_TIMEOUT_MS
 /* 保持原速度环的归一化输出上限；独立于直接PWM支持的100%。 */
-#define SPEED_PI_OUTPUT_LIMIT 999.0f
+#define SPEED_PI_OUTPUT_LIMIT MOTOR_SPEED_PWM_LIMIT
 typedef struct {
     float kp, ki; /* ki 是每个 5 ms 周期的离散积分系数。 */
     float error_last, output, output_limit;
 } SpeedPI;
+/* PI数学在speed_pi.c；下面的控制API在motor_control.c，保持原调用接口。 */
+void SpeedPI_Reset(SpeedPI *pi);
 void SpeedPI_Init(SpeedPI *pi, float kp, float ki, float limit);
 float SpeedPI_Update(SpeedPI *pi, float target_rpm, float measured_rpm);
 void SpeedPI_ControlInit(void);

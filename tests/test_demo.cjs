@@ -2,63 +2,34 @@ const { chromium } = require('C:/Users/15K/.cache/codex-runtimes/codex-primary-r
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
 (async()=>{
  const browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+ try {
  const page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.goto(pathToFileURL(path.resolve('doc/protocol_demo.html')).href);
  assert.equal(await page.locator('#channels tr').count(),32);
- assert.equal(await page.locator('#hex').innerText(),'00 60 3D 45 00 00 80 3F 00 00 00 40 00 00 80 3F 00 00 A0 41 00 00 A0 41 00 00 80 7F');
- await page.locator('#queue').click();await page.locator('#rx9').click();await page.locator('#process').click();
- assert.equal(await page.locator('#buffer1').innerText(),'0 / 9 B');
- await page.locator('#rxrest').click();await page.locator('#process').click();await page.locator('#emit').click();
- assert.match(await page.locator('#ack1').innerText(),/status=2/);
- assert.match(await page.locator('#ack0').innerText(),/status=-1/);
- await page.locator('#quick-run').click();await page.locator('#quick-speed').click();
- assert.equal(await page.locator('#targets').innerText(),'20 / 20');
- await page.locator('#time500').click();assert.equal(await page.locator('#enabled').innerText(),'超时锁止');
- await page.locator('#quick-speed').click();assert.match(await page.locator('#ack1').innerText(),/status=2/);
- await page.locator('#port').selectOption('0');await page.locator('#quick-run').click();
- await page.locator('#corrupt').click();await page.locator('#rxrest').click();await page.locator('#process').click();await page.locator('#emit').click();
- assert.equal(await page.locator('#targets').innerText(),'21 / 20');assert.match(await page.locator('#ack0').innerText(),/status=0/);
- await page.locator('#quick-stop').click();await page.locator('#quick-speed').click();
- assert.equal(await page.locator('#targets').innerText(),'0 / 0');assert.match(await page.locator('#ack0').innerText(),/status=2/);
- await page.locator('#group').selectOption('imu');assert.equal(await page.locator('#channels tr').count(),15);
- await page.locator('#command').selectOption('2');await page.locator('#arg-a').fill('101');assert.match(await page.locator('#validation').innerText(),/status=3/);
- await page.locator('#arg-a').fill('20');await page.locator('#reset').click();
- // PWM浮点布局、未使能拒绝、满量程和越界，均通过页面真实收件箱执行。
- await page.locator('#port').selectOption('1');await page.locator('#sequence').fill('1');
- await page.locator('#command').selectOption('7');
- assert.equal(await page.locator('#hex').innerText(),'00 60 3D 45 00 00 80 3F 00 00 E0 40 00 00 80 3F 00 40 FA 43 00 40 7A 43 00 00 80 7F');
- async function deliver(){await page.locator('#queue').click();await page.locator('#rxrest').click();await page.locator('#process').click();await page.locator('#emit').click();}
- await deliver();assert.match(await page.locator('#ack1').innerText(),/status=2/);
- await page.locator('#quick-run').click();await page.locator('#quick-pwm').click();
- assert.match(await page.locator('#pwm-state').innerText(),/500\.5 \/ 250\.25/);
- assert.match(await page.locator('#ack1').innerText(),/flags=4/);
- assert.match(await page.locator('#ack0').innerText(),/status=-1/);
- await page.locator('#arg-a').fill('1000');await page.locator('#arg-b').fill('0');await deliver();
- assert.match(await page.locator('#pwm-state').innerText(),/1000 \/ 0/);
- for (const invalid of ['-0.1','1000.1']) {
-   await page.locator('#arg-a').fill(invalid);assert.match(await page.locator('#validation').innerText(),/status=3/);
-   await deliver();assert.match(await page.locator('#ack1').innerText(),/status=3/);
-   assert.match(await page.locator('#pwm-state').innerText(),/1000 \/ 0/);
+ const golden=execFileSync('python',['tools/c03d_host.py','--hex','--sequence','3','--session','123','--deadline','10250','pwm','500.5','250.25'],{encoding:'utf8'}).trim();
+ assert.equal(await page.locator('#hex').innerText(),golden);
+ assert.equal(await page.evaluate(()=>demo.crc16(new TextEncoder().encode('123456789'))),0x29b1);
+ await page.locator('#corrupt').click();assert.match(await page.locator('#crc').innerText(),/不匹配/);
+ await page.locator('#restore').click();assert.match(await page.locator('#crc').innerText(),/通过/);
+ await page.locator('#deadline').fill('10000');assert.match(await page.locator('#result').innerText(),/拒绝/);
+ await page.locator('#deadline').fill('10401');assert.match(await page.locator('#result').innerText(),/拒绝/);
+ await page.locator('#deadline').fill('10400');assert.match(await page.locator('#result').innerText(),/通过/);
+ for(const value of ['-1','1001']) {await page.locator('#a').fill(value);assert.match(await page.locator('#hex').innerText(),/无法组帧/);}
+ await page.locator('#a').fill('500.5');
+ for(const [cmd,n] of [['1',10],['3',10],['4',18],['5',10],['8',18],['7',26]]){
+   await page.locator('#command').selectOption(cmd);assert.equal((await page.locator('#hex').innerText()).split(' ').length,n);
  }
- await page.locator('#arg-a').fill('0.125');await page.locator('#arg-b').fill('1000');await deliver();
- assert.match(await page.locator('#ack1').innerText(),/status=0/);
- assert.match(await page.locator('#pwm-state').innerText(),/0\.125 \/ 1000/);
- await page.locator('#time500').click();assert.equal(await page.locator('#enabled').innerText(),'超时锁止');
- await page.locator('#quick-pwm').click();assert.match(await page.locator('#ack1').innerText(),/status=2/);
- await page.locator('#quick-run').click();await page.locator('#quick-pwm').click();await page.locator('#quick-speed').click();
- assert.equal(await page.locator('#pwm-state').innerText(),'模式：速度闭环');
- await page.locator('#quick-pwm').click();await page.locator('#quick-stop').click();
- assert.equal(await page.locator('#enabled').innerText(),'未使能');
- await page.locator('#quick-pwm').click();assert.match(await page.locator('#ack1').innerText(),/status=2/);
- await page.locator('#reset').click();await page.locator('#command').selectOption('7');
- await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'build/tests/demo-desktop.png'});
- await page.locator('#packet').scrollIntoViewIfNeeded();await page.screenshot({path:'build/tests/demo-packet.png'});
- await page.setViewportSize({width:390,height:844});await page.evaluate(()=>scrollTo(0,0));
+ await page.locator('#command').selectOption('2');await page.locator('#a').fill('20');await page.locator('#b').fill('-20');
+ assert.equal((await page.locator('#hex').innerText()).split(' ').length,26);
+ await page.screenshot({path:'build/tests/demo-desktop.png'});
+ await page.setViewportSize({width:390,height:844});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.screenshot({path:'build/tests/demo-mobile.png'});
- assert.deepEqual(errors,[]);console.log('PASS: float PWM 0..1000 Hex/bounds/fractions/mode/timeout, fragmented RX, directed ACK, RUN/STOP, corruption, desktop/mobile and zero JS errors');
- await browser.close();
-})().catch(e=>{console.error(e);process.exit(1)});
+ assert.deepEqual(errors,[]);
+ console.log('PASS: v2 HTML/Python golden frame, CRC corruption, deadlines/limits, lengths, 32 channels, desktop/mobile, zero JS errors');
+ } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

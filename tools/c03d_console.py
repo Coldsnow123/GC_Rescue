@@ -246,20 +246,25 @@ class ConsoleEngine:
         self.log(reason + ("；已发STOP" if sent else ""))
 
     def _record_stop(self):
-        if self.csv_file:
-            self.csv_file.close()
-            self.csv_file = self.csv_writer = None
-            self.log(f"记录结束：{self.record_rows}帧")
+        file = self.csv_file
+        self.csv_file = self.csv_writer = None
         self.record_path = ""
+        if file:
+            file.close()
+            self.log(f"记录结束：{self.record_rows}帧")
 
     def _disconnect(self):
         self._stop("断开连接")
-        self._record_stop()
-        if self.serial:
-            self.serial.close()
-        self.serial = self.client = self.motion = None
-        self.latest = None
-        self.state, self.endpoint = "未连接", ""
+        try:
+            self._record_stop()
+        finally:
+            try:
+                if self.serial:
+                    self.serial.close()
+            finally:
+                self.serial = self.client = self.motion = None
+                self.latest = None
+                self.state, self.endpoint = "未连接", ""
 
     def _action(self, action, args):
         if action == "connect":

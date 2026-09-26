@@ -72,3 +72,16 @@ trace_id=dual-pwm-float-20260922；result=pass-software；hardware=未烧录/未
 [已完成] 插件CubeCMake Debug/Release编译链接均退出0，本轮输出无warning/error。Debug Flash41508 B，Release Flash26384 B，静态RAM均5880 B；同名c03d-rescue-demo.elf/.map/.hex/.bin均已生成。当前产物为c03d-rescue-demo，不使用旧demo.elf。
 证据：build/logs/Debug-build.log、Release-build.log、pwm-float-firmware-tests.log、pwm-float-motor-tests.log、pwm-float-demo-tests.log；协议及用法见doc/protocol.md，HTML见doc/protocol_demo.html。
 未验证：实际串口/DMA时序、波形实测、带载电机、100%输出实测及停车时延。PWM预装载/机械惯性不由原生测试模拟。本导出目录没有.git，使用build/backups/pwm-float-20260922-211140保留改前文件；未在其他仓库提交或推送。
+
+
+## 2026-09-26 MG370及GUI交付（当前结果优先）
+trace_id=mg370-hall-20260926 / host-gui-20260924；result=pass-software；hardware=未烧录/未联调。
+- 用户确认MG370霍尔13PPR、32:1、轮径65mm；当前TIM2/TIM3 TI1=x2，因此832CPR。新增motor_config.h集中参数，实际SMCR决定x2/x4；bsp_encoder有符号差分、20ms窗、计数饱和、65mm里程接口，ARR模数不兼容时拒绝初始化。
+- speed_pi.c只保留增量PI公式（默认Kp2/Ki0.05每5ms，未整定）；motor_control.c保存控制状态、模式、原子目标和到期锁止。零rpm目标清PI并撤销驱动，不是主动驻车。编码器重新初始化先HAL Stop，测试替身模拟BUSY行为。
+- 4套真实C原生测试PASS：编码器、PI/控制、电机驱动、102条协议命令；-Wall -Wextra -Werror。日志build/logs/mg370-native-tests.log，复现tests/run_native_tests.ps1。另只读Verifier独立跑4套、19项协议Python及真实HAL头ARM语法检查PASS；其ARR防呆建议已实现并加回归。
+- Python 36项PASS（19协议、13后台、4Qt GUI）。覆盖CSV关闭失败仍释放串口、STOP优先、UI冻结/遥测丢失停车、关闭线程、配置及六页Qt渲染。日志build/logs/mg370-host-tests.log。独立GUI审查发现CSV清理异常，已用finally修复并加故障注入测试。
+- HTML协议演示已更新二进制v2；与Python黄金帧一致，CRC翻转、deadline、参数范围、长度、32通道及390px移动布局测试PASS，零JS异常。日志build/logs/compact-demo-tests.log。
+- 使用本机STM32Cube插件cube-cmake构建Debug/Release，均退出0，本次编译无warning/error。Debug Flash44888B，Release Flash28428B，静态RAM均6040B；同名ELF/MAP/HEX/BIN已生成。CMake仅增加CONFIGURE_DEPENDS发现新源文件，无外部CMake路径替换。
+- git diff ec51fdf -- Core f407demo.ioc .vscode tools/build.ps1 cmake为空：未改用户CubeMX生成配置、外设参数、UART和构建入口。上行SendSnapshot与35aa39f基线逐字符相同，仍132B JustFloat。
+- 修改前留档ec51fdf，标签backup/pre-mg370-20260926；原JustFloat下行基线35aa39f与backup/justfloat-v1-20260923保留。远端尚未指定，不推送其他仓库。
+未验证：实际MG370线序/方向、电机电流与驱动热能力、带载PI响应、PWM波形、UART干扰与停车时延、Ubuntu/RK3588实机GUI。当前软件限速100rpm，不代表MG370能力；位置/转向/LED/蜂鸣器任务尚未实现。

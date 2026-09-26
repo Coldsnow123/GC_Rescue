@@ -2,8 +2,12 @@
 
 工程位于 `D:\桌面\gongchuang\tiaoshi\demo`，基于平衡车仓库提交 `8013643`、分支 `speed-only-c03d`。保留 TIM2/TIM3 编码器、TIM4 每 5 ms 速度 PI、TIM9/10/11 电机驱动；ICM20948 与惯导接口用于数据观察。当前是底盘调试工程，自主救援任务、视觉、避障与一键比赛启动尚未实现。
 
+当前电机已换为MG370霍尔13PPR、32:1，轮径65mm；细节和PI调试步骤见下方说明。
+
 ## 从这里开始
 
+- [MG370电机适配与简化速度环阅读指南](mg370_motor_control.md)
+- [图形化上位机：安装、连接、控制、曲线和CSV](host_gui.md)
 - [VOFA+调试指令手册：当前8条指令、固定查询/STOP按钮、动态控制边界与排错](vofa_debug_commands.md)
 - [交互式协议讲解：组帧、接收、定向 ACK 和超时](protocol_demo.html)
 - [二进制v2下行 / JustFloat上行、通道表和Python示例](protocol.md)

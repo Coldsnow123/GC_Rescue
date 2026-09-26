@@ -14,7 +14,7 @@ try:
     from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
         QGridLayout, QLabel, QPushButton, QComboBox, QDoubleSpinBox, QSpinBox, QGroupBox,
         QFormLayout, QTabWidget, QSplitter, QScrollArea, QTableWidget, QTableWidgetItem,
-        QHeaderView, QPlainTextEdit, QFileDialog, QCheckBox, QMessageBox)
+        QHeaderView, QPlainTextEdit, QFileDialog, QCheckBox, QMessageBox, QSizePolicy)
 except ImportError as exc:
     raise SystemExit("缺少PySide6，请先执行 python -m pip install -r tools/requirements-gui.txt") from exc
 
@@ -204,7 +204,7 @@ class MainWindow(QMainWindow):
         self.error_label = label("", "error");self.error_label.setWordWrap(True);self.error_label.hide()
         layout.addWidget(self.error_label)
         split = QSplitter();layout.addWidget(split,1)
-        scroll = QScrollArea();scroll.setWidgetResizable(True);scroll.setMinimumWidth(300);scroll.setMaximumWidth(390)
+        scroll = QScrollArea();scroll.setWidgetResizable(True);scroll.setMinimumWidth(325);scroll.setMaximumWidth(390)
         controls = QWidget();self.control_layout = QVBoxLayout(controls)
         self.control_layout.setContentsMargins(0,0,8,0);scroll.setWidget(controls);split.addWidget(scroll)
         self.make_controls()
@@ -225,7 +225,9 @@ class MainWindow(QMainWindow):
 
     def make_controls(self):
         group=QGroupBox("01  连接与链路");form=QFormLayout(group)
-        self.port=QComboBox();self.port.setEditable(True);self.port.setMinimumWidth(170)
+        self.port=QComboBox();self.port.setEditable(True);self.port.setMinimumWidth(130)
+        self.port.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.port.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         form.addRow("串口",self.port)
         self.baud=QComboBox();self.baud.addItems(["921600", "115200", "460800", "230400"])
         form.addRow("波特率",self.baud)
@@ -273,7 +275,7 @@ class MainWindow(QMainWindow):
     def make_tabs(self):
         overview=QWidget();v=QVBoxLayout(overview)
         cards=QHBoxLayout();self.metrics=[]
-        for title in ("A轮实际 / rpm","B轮实际 / rpm","底盘使能","反馈间隔 / ms"):
+        for title in ("A轮实际 / rpm","B轮实际 / rpm","底盘使能","反馈年龄 / ms"):
             box=QGroupBox(title);inner=QVBoxLayout(box);value=label("—","metric")
             inner.addWidget(value);cards.addWidget(box);self.metrics.append(value)
         v.addLayout(cards)
@@ -343,7 +345,8 @@ class MainWindow(QMainWindow):
         try:
             from serial.tools import list_ports
             for port in list_ports.comports():
-                self.port.addItem(f"{port.device}  —  {port.description}")
+                self.port.addItem(port.device)
+                self.port.setItemData(self.port.count()-1,port.description,Qt.ItemDataRole.ToolTipRole)
         except Exception as exc:
             self.show_error("枚举串口失败："+str(exc))
         if selected:

@@ -1,27 +1,19 @@
-#ifndef _BSP_ENCODER_H_
-#define _BSP_ENCODER_H_
+#ifndef BSP_ENCODER_H
+#define BSP_ENCODER_H
+#include <stdint.h>
+#include "motor_config.h"
 
-#include "bsp_system.h"
-
-
-#define ENCODER_PPR  13.0F
-#define GEAR_REDUCTION 30.0F //传动比
-#define ENCODER_CPR  1560.0F
-#define CONTORL_PERIOD 0.005F
-
-typedef struct
-{
-    int32_t count;  //累计脉冲，用于里程计算
-    float speed_rpm;//输出轴转速
-
-
-
+typedef struct {
+    int32_t count;   /* 带方向累计计数，到int32边界饱和，不产生有符号溢出。 */
+    float speed_rpm; /* 输出轴转速，最近20ms滑动平均。 */
 } Encoder_data;
 
-extern Encoder_data enc_a,enc_b;
-
+extern volatile Encoder_data enc_a, enc_b;
+/* 只在启动时或已停车后调用；重置累计里程和测速窗。 */
 void encoder_init(void);
 void Encoder_update(void);
-
-
-#endif // _BSP_ENCODER_H_
+uint8_t Encoder_IsReady(void);
+uint32_t Encoder_GetCountsPerTurn(uint8_t wheel); /* 0=A、1=B；无效返回0。 */
+float Encoder_GetDistanceM(uint8_t wheel);       /* 单轮带符号里程，非车体定位。 */
+float Encoder_RpmToMps(float rpm);
+#endif

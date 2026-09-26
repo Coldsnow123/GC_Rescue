@@ -8,7 +8,7 @@
 #include "imu.h"
 #include "usart.h"
 UART_HandleTypeDef huart2={0}, huart3={1};
-Encoder_data enc_a,enc_b;
+volatile Encoder_data enc_a,enc_b;
 IMU_Data imu;
 static uint32_t tick;
 static float duty[2];
@@ -16,6 +16,7 @@ static uint8_t wire[2][132];
 static unsigned sent[2];
 uint32_t HAL_GetTick(void) { return tick; }
 void Encoder_update(void) {}
+uint8_t Encoder_IsReady(void) { return 1U; }
 void motor_stop(void) { duty[0]=duty[1]=0; }
 void motor_set(MOTOR_ID id,float value) { duty[id]=value; }
 float ComplementaryFilter_GetPitch(void) { return 0; }

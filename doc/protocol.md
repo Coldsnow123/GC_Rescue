@@ -45,7 +45,7 @@ CRC参数：poly=0x1021、init=0xFFFF、refin=false、refout=false、xorout=0。
 1. 读取新鲜遥测 → HELLO确认v2 → OPEN_SESSION → RUN → 周期SET_SPEED或SET_PWM → STOP。
 2. session由主机随机生成的非零uint32。OPEN仅在停机且无控制所有者时接受；领取后必须在OPEN的deadline之前RUN。两口同一处理轮同时排队OPEN时USART3先处理；活动控制权不能被另一口抢走。
 3. 会话内序号使用uint16半范围比较：差值1..32767为新命令，回绕65535→0有效。相同seq及完整相同载荷只重报成功，不重复执行、不续期；相同seq不同内容和旧seq拒绝。需要确认的同步调用只保留一条未完成请求。
-4. STOP任一口可用，不需要session或deadline，也不受旧seq限制。STOP、目标超时或owner接收故障后撤销控制权；旧RUN/目标不能重新启动，需显式新session与RUN。最近每口已撤销session保存在RAM中，不能重复领取。
+4. STOP任一口可用，不需要session或deadline，也不受旧seq限制。STOP、目标超时或owner接收故障后撤销控制权；旧RUN/目标不能重新启动，需显式新session与RUN。RAM保存16个短期会话记录；撤销后至少保留400ms。表满拒绝新OPEN，过期后回收，不覆盖仍有效的撤销记录。
 5. ACK仍是每口最近一次状态，高频流不会为每包排队保存ACK。`send_speed/send_pwm`不等逐包ACK，`set_speed/set_pwm/request`同步等待ACK。两种调用都必须先arm，不自动复位后再RUN。
 
 ## 有效期与失联保护
@@ -94,6 +94,10 @@ Python直接利用原ch19：固件表达式为`float32(float32(tick) * float32(0
 计数上传最多为 16777215，保持 float32 整数精确性。IMU 读取失败时现有驱动保留旧数据；flags bit0 只代表数值异常，**不代表 IMU 新鲜度或 I2C 正常**。本版没有逐传感器时间戳和数据过期标志。
 
 输出定向：同一个命令处理函数接收来源端口；各端口分别锁存 ACK，并在自己的 32 通道帧中发送。USART2 的命令不会覆盖 USART3 的 ACK，反之亦然；两口看到的轮速和使能等底盘状态是共享的。此设计保持 VOFA 固定曲线数，不会穿插短 ACK 帧导致通道错位。
+
+## 电机与图形界面
+
+当前MG370霍尔版、32:1、65mm轮径；速度rpm语义和±100调试限幅不变。参见[电机说明](mg370_motor_control.md)、[桌面GUI](host_gui.md)。
 
 ## 上位机用法
 

@@ -58,8 +58,8 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 
-file(GLOB APP_SRC "APP/*.c")
-file(GLOB BSP_SRC "BSP/*.c")
+file(GLOB APP_SRC CONFIGURE_DEPENDS "APP/*.c")
+file(GLOB BSP_SRC CONFIGURE_DEPENDS "BSP/*.c")
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE

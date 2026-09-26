@@ -109,6 +109,18 @@ class EngineTests(unittest.TestCase):
         cmds=[h.decode_command(f)[0] for f in self.engine.serial.writes]
         self.assertEqual(cmds,[h.HELLO,h.OPEN_SESSION,h.SET_PI,h.STOP])
 
+    def test_csv_close_failure_still_releases_serial(self):
+        class FailedFile:
+            def close(self): raise OSError("disk full")
+        self.start_motion();serial=self.engine.serial
+        self.engine.csv_file=FailedFile();self.engine.record_path='failed.csv'
+        with self.assertRaises(OSError):self.engine._disconnect()
+        self.assertFalse(serial.armed)
+        self.assertTrue(serial.closed)
+        self.assertIsNone(self.engine.client)
+        self.assertIsNone(self.engine.csv_file)
+        self.assertEqual(self.engine.record_path,'')
+
     def test_publish_queue_bounded(self):
         for _ in range(100):self.engine.publish()
         self.assertLessEqual(self.engine.output.qsize(),2)
