@@ -20,7 +20,7 @@ WEB = Path(__file__).resolve().parent / 'web'
 
 class Studio:
     def __init__(self, engine=None, preferences_path=None):
-        self.engine = engine or ConsoleEngine()
+        self.engine = engine or ConsoleEngine(event_log_dir=ROOT / "recordings" / "events")
         self.port_scanner = PortScanner()
         self.engine.UI_LEASE = .6
         self.preferences_path = preferences_path or ROOT / 'build' / 'studio-preferences.json'

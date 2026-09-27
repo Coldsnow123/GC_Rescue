@@ -1,15 +1,9 @@
 #ifndef POSITION_LOOP_H
-#define POSITION_LOOP_H
+#define POSITION_LOOP_H /* 头文件保护，防止重复包含。 */
 #include <stdint.h>
 
 /* 编码器相对位置外环：输出rpm给速度内环，不直接写PWM。参数尚未实物整定。 */
-#define POSITION_MAX_DISTANCE_M 20.0f
-#define POSITION_MAX_RPM 300.0f
-#define POSITION_GAIN_PER_S 2.0f
-#define POSITION_TOLERANCE_M 0.003f
-#define POSITION_SETTLE_RPM 5.0f
-#define POSITION_SETTLE_TICKS 20U /* 5ms * 20 = 100ms */
-#define POSITION_TIMEOUT_MS 30000U
+#define POSITION_TIMEOUT_MS 30000U /* 单次位置任务最多运行30秒；续期不重置此计时。 */
 
 typedef struct {
     int32_t origin;

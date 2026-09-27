@@ -10,6 +10,7 @@ import threading
 import time
 
 import c03d_host as h
+from c03d_event_log import EventLog
 
 
 class DemoSerial:
@@ -186,9 +187,12 @@ class ConsoleEngine:
     STOP独立事件优先处理并使之前排队任务失效，不因GUI事件积压再次RUN。
     """
     UI_LEASE = .30
+    POSITION_TIMEOUT_S = 30.0
+    FEEDBACK_TIMEOUT_S = .2
 
-    def __init__(self, serial_factory=None):
+    def __init__(self, serial_factory=None, event_log_dir=None):
         self.serial_factory = serial_factory
+        self.event_log = EventLog(event_log_dir) if event_log_dir is not None else None
         self.commands = queue.Queue(maxsize=32)
         self.stop_event = threading.Event()
         self.release_event = threading.Event()
@@ -269,11 +273,21 @@ class ConsoleEngine:
         self.shutdown.set()
         if self.thread:
             self.thread.join(timeout=1.5)
-            return not self.thread.is_alive()
-        return True
+            if self.thread.is_alive():
+                return False
+        return self.event_log.close() if self.event_log else True
 
-    def log(self, message):
+    def log(self, message, **details):
         self.messages.append((datetime.now().strftime("%H:%M:%S"), message))
+        if self.event_log:
+            self.event_log.append(dict(
+                time=datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                monotonic_s=time.monotonic(), message=message,
+                endpoint=self.endpoint, demo=self.demo,
+                position_task=dict(self.position_task) if self.position_task else None,
+                telemetry=list(self.latest.values) if self.latest else None,
+                **details,
+            ))
 
     def _receive(self, packet):
         now = time.monotonic()
@@ -294,12 +308,14 @@ class ConsoleEngine:
 
     def _stop(self, reason, explicit=False):
         owned = bool(self.client and self.client.may_control)
+        motion = self.motion
         if self.position_task and self.position_task["status"] == "运行中":
             self.position_task = dict(self.position_task, status="已中止", reason=reason)
         self.motion = None
         sent = self.client.stop_best_effort() if self.client and (owned or explicit) else False
         self.state = "停车已发送，等待反馈" if sent else ("已连接 · 监视" if self.client else "未连接")
-        self.log(reason + ("；已发STOP" if sent else ""))
+        self.log(reason + ("；已发STOP" if sent else ""), event="stop", stop_sent=sent,
+                 elapsed_s=time.monotonic()-motion["started"] if motion else None)
 
     def _record_stop(self):
         file = self.csv_file
@@ -357,42 +373,7 @@ class ConsoleEngine:
         if not self.client:
             raise RuntimeError("请先连接串口或进入离线演示")
         if action in ("start", "apply"):
-            cmd = args["command"]
-            if cmd not in (h.SET_SPEED, h.SET_PWM, h.SET_DISTANCE):
-                raise ValueError("仅支持速度、PWM或位置环")
-            position = cmd == h.SET_DISTANCE
-            # 位置任务只允许从停止状态显式开始，避免将编辑值误作新增行程。
-            if action == "apply" and (position or (self.motion and self.motion["command"] == h.SET_DISTANCE)):
-                raise ValueError("位置任务请先停车，再开始新行程")
-            extra = dict(task_id=1, max_rpm=args.get("max_rpm", 60.0)) if position else {}
-            h.build_command(cmd, 1, args["a"], args["b"], session=1, deadline=1, **extra)
-            period, duration = float(args["period"]), float(args["duration"])
-            if not math.isfinite(duration) or not 0 <= duration <= 3600:
-                raise ValueError("持续时间必须在0..3600秒")
-            if not math.isfinite(period) or not .005 <= period <= .1:
-                raise ValueError("刷新周期必须在5..100ms")
-            if action == "start":
-                if self.motion or self.client.armed:
-                    raise RuntimeError("正在控制，请使用应用目标")
-                self.client.arm()
-                self.error = ""
-            elif not self.motion:
-                raise RuntimeError("当前未在控制；请显式使能并开始")
-            if position:
-                self.next_task_id = self.next_task_id % h.UINT32_MASK + 1
-                extra["task_id"] = self.next_task_id
-                # ACK成功之后才允许用后续遥测判定本次任务到位。
-                self.client.set_distance(extra["task_id"], args["a"], args["b"], extra["max_rpm"])
-                self.position_task = dict(task_id=extra["task_id"], a=args["a"], b=args["b"],
-                                          max_rpm=extra["max_rpm"], status="运行中", reason="等待下位机到位反馈")
-                duration = 30.0  # 位置模式：到位停车，30秒为最大等待时间。
-            else:
-                self.client.send_target(cmd, args["a"], args["b"])
-                self.position_task = None
-            self.motion = dict(args, extra=extra, period=period, end=time.monotonic()+duration if duration else None)
-            self.next_target = time.monotonic()+period
-            self.state = "控制中 · 位置环" if position else "控制中 · PWM" if cmd == h.SET_PWM else "控制中 · 速度环"
-            self.log(f"{'开始' if action == 'start' else '更新'}目标 A={args['a']:g}, B={args['b']:g}")
+            self._start_or_update_motion(action, args)
         elif action == "pi":
             opened = self.client.session is None
             try:
@@ -418,6 +399,89 @@ class ConsoleEngine:
             self.log("开始CSV记录："+str(path))
         else:
             raise ValueError("未知界面操作")
+
+    def _validate_motion(self, action, args):
+        """使能前完成校验；非法参数不能先RUN再报错。"""
+        command = args["command"]
+        if command not in (h.SET_SPEED, h.SET_PWM, h.SET_DISTANCE):
+            raise ValueError("仅支持速度、PWM或位置环")
+        position = command == h.SET_DISTANCE
+        updating_position = self.motion and self.motion["command"] == h.SET_DISTANCE
+        if action == "apply" and (position or updating_position):
+            raise ValueError("位置任务请先停车，再开始新行程")
+
+        extra = dict(task_id=1, max_rpm=args.get("max_rpm", 60.0)) if position else {}
+        h.build_command(command, 1, args["a"], args["b"], session=1, deadline=1, **extra)
+        period, duration = float(args["period"]), float(args["duration"])
+        if not math.isfinite(duration) or not 0 <= duration <= 3600:
+            raise ValueError("持续时间必须在0..3600秒")
+        if not math.isfinite(period) or not .005 <= period <= .1:
+            raise ValueError("刷新周期必须在5..100ms")
+        return period, duration
+
+    def _start_position(self, args):
+        """一段行程只创建一次任务号；等到接受ACK后才可判断到位。"""
+        self.next_task_id = self.next_task_id % h.UINT32_MASK + 1
+        extra = dict(task_id=self.next_task_id, max_rpm=args.get("max_rpm", 60.0))
+        self.client.set_distance(extra["task_id"], args["a"], args["b"], extra["max_rpm"])
+        self.position_task = dict(
+            task_id=extra["task_id"], a=args["a"], b=args["b"], max_rpm=extra["max_rpm"],
+            status="运行中", reason="等待下位机到位反馈",
+        )
+        return extra
+
+    def _start_or_update_motion(self, action, args):
+        """入口顺序：检查参数 → 手动使能 → 首次下发 → 设置周期续期。"""
+        period, duration = self._validate_motion(action, args)
+        if action == "start":
+            if self.motion or self.client.armed:
+                raise RuntimeError("正在控制，请使用应用目标")
+        elif not self.motion:
+            raise RuntimeError("当前未在控制；请显式使能并开始")
+
+        command = args["command"]
+        position = command == h.SET_DISTANCE
+        mode = {h.SET_SPEED: "速度环", h.SET_PWM: "PWM", h.SET_DISTANCE: "位置环"}[command]
+        self.log("准备下发" + mode + "目标", event="motion_request", action=action, arguments=dict(args))
+        if action == "start":
+            self.client.arm()
+            self.error = ""
+
+        if position:
+            extra = self._start_position(args)
+            duration = self.POSITION_TIMEOUT_S
+        else:
+            self.client.send_target(command, args["a"], args["b"])
+            self.position_task = None
+            extra = {}
+
+        now = time.monotonic()
+        self.motion = dict(args, extra=extra, period=period, started=now,
+                           end=now+duration if duration else None)
+        self.next_target = now+period
+        self.state = "控制中 · " + mode
+        self.log(f"{'开始' if action == 'start' else '更新'}{mode}目标 A={args['a']:g}, B={args['b']:g}",
+                 event="motion_started", command=command, period_s=period, duration_s=duration)
+
+    def _service_motion(self, now, feedback_age):
+        """每次轮询只做一件事：故障停车、到位停车、超时停车或续期。"""
+        motion = self.motion
+        position = motion["command"] == h.SET_DISTANCE
+        if not self.client.armed or feedback_age > self.FEEDBACK_TIMEOUT_S or self.client._reset_seen:
+            self._stop("反馈失效/下位机锁止，需手动重新使能")
+            self.error = "运动已停止：检查反馈、ACK和连接"
+            return
+        if position and self.client.latest.position_done:
+            self.position_task = dict(self.position_task, status="已到位", reason="下位机报告两轮到位；已发送STOP")
+            self._stop("位置任务已到位")
+            return
+        if motion["end"] and now >= motion["end"]:
+            self._stop("位置任务30秒超时" if position else "设定时长结束")
+            return
+        if now >= self.next_target:
+            # extra中的任务号和参数固定，只刷新帧序号及有效期；不重置起点。
+            self.client.send_target(motion["command"], motion["a"], motion["b"], **motion["extra"])
+            self.next_target = now + motion["period"]  # 不补发积压周期。
 
     def step(self):
         if self.release_event.is_set():
@@ -464,18 +528,7 @@ class ConsoleEngine:
         now = time.monotonic()
         age = now-self.client.latest_at if self.client.latest else float("inf")
         if self.motion:
-            if not self.client.armed or age > .2 or self.client._reset_seen:
-                self._stop("反馈失效/下位机锁止，需手动重新使能")
-                self.error = "运动已停止：检查反馈、ACK和连接"
-            elif self.motion["command"] == h.SET_DISTANCE and self.client.latest.position_done:
-                self.position_task = dict(self.position_task, status="已到位", reason="下位机报告两轮到位；已发送STOP")
-                self._stop("位置任务已到位")
-            elif self.motion["end"] and now >= self.motion["end"]:
-                self._stop("位置任务30秒超时" if self.motion["command"] == h.SET_DISTANCE else "设定时长结束")
-            elif now >= self.next_target:
-                self.client.send_target(self.motion["command"], self.motion["a"], self.motion["b"], **self.motion["extra"])
-                # 不补发过期调度周期，不突发发送积压目标。
-                self.next_target = now + self.motion["period"]
+            self._service_motion(now, age)
         elif self.latest and not self.latest.armed:
             self.state = "已连接 · 已停机"
         elif self.latest and self.latest.armed:
@@ -489,6 +542,8 @@ class ConsoleEngine:
                         connected=self.client is not None, controlling=self.motion is not None,
                         motion_command=self.motion["command"] if self.motion else None,
                         position_task=dict(self.position_task) if self.position_task else None,
+                        event_log_path=str(self.event_log.path) if self.event_log else "",
+                        event_log_error=self.event_log.error if self.event_log else "",
                         completed_id=self.completed_id, completed_error=self.completed_error,
                         latest=self.latest.values if self.latest else None,
                         age=now-self.client.latest_at if self.client and self.client.latest else None,
@@ -542,3 +597,5 @@ class ConsoleEngine:
                 self._disconnect()
             finally:
                 self.publish()
+                if self.event_log:
+                    self.event_log.close()

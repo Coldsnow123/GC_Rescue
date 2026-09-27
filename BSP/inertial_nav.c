@@ -2,8 +2,8 @@
 
 #include <math.h>
 
-#define INERTIAL_GRAVITY_MPS2 9.80665f
-#define INERTIAL_DEG_TO_RAD    0.0174532925199433f
+static const float gravity_mps2 = 9.80665f; /* 标准重力加速度，将g换算为m/s²。 */
+static const float deg_to_rad = 0.0174532925199433f; /* π/180，角度换算为弧度。 */
 
 static InertialNav_State nav;
 
@@ -25,9 +25,9 @@ void InertialNav_Update(float ax_g, float ay_g, float az_g,
                         float pitch_deg, float roll_deg, float dt_s)
 {
     float dt = ClampDt(dt_s);
-    float pitch = pitch_deg * INERTIAL_DEG_TO_RAD;
-    float roll = roll_deg * INERTIAL_DEG_TO_RAD;
-    float yaw = nav.yaw_deg * INERTIAL_DEG_TO_RAD;
+    float pitch = pitch_deg * deg_to_rad;
+    float roll = roll_deg * deg_to_rad;
+    float yaw = nav.yaw_deg * deg_to_rad;
     float ax_body;
     float ay_body;
     float az_body;
@@ -41,8 +41,8 @@ void InertialNav_Update(float ax_g, float ay_g, float az_g,
     ay_body = ay_g + sinf(roll) * cosf(pitch);
     az_body = az_g - cosf(pitch) * cosf(roll);
     (void)az_body;
-    ax_world = (ax_body * cosf(yaw) - ay_body * sinf(yaw)) * INERTIAL_GRAVITY_MPS2;
-    ay_world = (ax_body * sinf(yaw) + ay_body * cosf(yaw)) * INERTIAL_GRAVITY_MPS2;
+    ax_world = (ax_body * cosf(yaw) - ay_body * sinf(yaw)) * gravity_mps2;
+    ay_world = (ax_body * sinf(yaw) + ay_body * cosf(yaw)) * gravity_mps2;
 
     nav.yaw_rate_dps = gz_dps;
     nav.yaw_deg += gz_dps * dt;

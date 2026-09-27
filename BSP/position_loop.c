@@ -3,11 +3,18 @@
 #include <math.h>
 #include <limits.h>
 
+/* 只在本文件使用的调试参数，单位直接写在名称中；不放进公共头文件。 */
+static const float position_gain_per_s = 2.0f;   /* 距离误差乘此值，得到目标线速度。 */
+static const float position_tolerance_m = 0.003f; /* 剩余距离不超过3mm，开始判断到位。 */
+static const float position_settle_rpm = 5.0f;    /* 轮速不超过5rpm，才累计稳定时间。 */
+static const uint8_t position_settle_ticks = 20U; /* 连续20个5ms周期，即100ms。 */
+
 uint8_t PositionLoop_ValidRequest(float a_m, float b_m, float max_rpm)
 {
+    /* 当前固件的协议范围：每轮相对距离±20m，任务速度上限(0,300]rpm。 */
     return isfinite(a_m) && isfinite(b_m) && isfinite(max_rpm) &&
-           fabsf(a_m) <= POSITION_MAX_DISTANCE_M && fabsf(b_m) <= POSITION_MAX_DISTANCE_M &&
-           max_rpm > 0.0f && max_rpm <= POSITION_MAX_RPM;
+           fabsf(a_m) <= 20.0f && fabsf(b_m) <= 20.0f &&
+           max_rpm > 0.0f && max_rpm <= 300.0f;
 }
 
 uint8_t PositionLoop_Begin(PositionLoop *loop, int32_t origin, uint32_t cpr,
@@ -34,14 +41,14 @@ float PositionLoop_Update(PositionLoop *loop, int32_t count, float measured_rpm)
     int64_t delta = (int64_t)count - loop->origin;
     float travelled = (float)delta * (WHEEL_CIRCUMFERENCE_M / loop->counts_per_turn);
     float error = loop->distance_m - travelled;
-    if (fabsf(error) <= POSITION_TOLERANCE_M) {
-        if (fabsf(measured_rpm) <= POSITION_SETTLE_RPM) {
-            if (++loop->settled >= POSITION_SETTLE_TICKS) { loop->done = 1U; }
+    if (fabsf(error) <= position_tolerance_m) {
+        if (fabsf(measured_rpm) <= position_settle_rpm) {
+            if (++loop->settled >= position_settle_ticks) { loop->done = 1U; }
         } else { loop->settled = 0U; }
         return 0.0f;
     }
     loop->settled = 0U;
-    float rpm = error * (POSITION_GAIN_PER_S * 60.0f / WHEEL_CIRCUMFERENCE_M);
+    float rpm = error * (position_gain_per_s * 60.0f / WHEEL_CIRCUMFERENCE_M);
     if (rpm > loop->max_rpm) { rpm = loop->max_rpm; }
     if (rpm < -loop->max_rpm) { rpm = -loop->max_rpm; }
     return rpm;

@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-#define UART_APP_RX_DMA_SIZE 256U
+#define UART_APP_RX_DMA_SIZE 256U /* 每路UART的DMA接收缓冲区大小，单位字节。 */
 
 static uint8_t uart2_rx_dma[UART_APP_RX_DMA_SIZE];
 static uint8_t uart3_rx_dma[UART_APP_RX_DMA_SIZE];

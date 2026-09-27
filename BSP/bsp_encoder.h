@@ -1,5 +1,5 @@
 #ifndef BSP_ENCODER_H
-#define BSP_ENCODER_H
+#define BSP_ENCODER_H /* 头文件保护，防止重复包含。 */
 #include <stdint.h>
 #include "motor_config.h"
 

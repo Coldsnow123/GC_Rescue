@@ -164,7 +164,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine.drain()[-1]['position_task']['status'],'已到位')
 
     def test_position_invalid_or_unsupported_never_continues(self):
-        for a,b,maximum in ((21,0,60),(0,0,0),(0,0,301),(float('nan'),0,60)):
+        for a,b,maximum in ((21,0,60),(0,0,0),(0,0,float("inf")),(float('nan'),0,60)):
             with self.assertRaises(ValueError):self.start_position(a,b,maximum)
         self.assertEqual(len(self.engine.serial.writes),0)
         # 模拟旧固件拒绝cmd9，运行线程的错误路径必须撤销已经建立的使能。
@@ -178,6 +178,12 @@ class EngineTests(unittest.TestCase):
         self.engine.close()
         self.assertIn('unsupported',self.engine.error)
         self.assertIsNone(self.engine.motion)
+
+    def test_position_accepts_speed_above_300(self):
+        self.start_position(maximum=600)
+        self.pump(.08)
+        self.assertEqual(self.engine.serial.distance_task[-1],600)
+        self.assertEqual(self.engine.position_task['max_rpm'],600)
 
     def test_position_lease_loss_and_timeout_mark_aborted(self):
         for cause in ('lease','telemetry','duration','disconnect'):

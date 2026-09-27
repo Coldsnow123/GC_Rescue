@@ -1,5 +1,5 @@
 #ifndef _IMU_H_
-#define _IMU_H_
+#define _IMU_H_ /* 头文件保护，防止重复包含。 */
 
 #include "main.h"
 
@@ -22,22 +22,7 @@
 #define ACCEL_LSB   (32768.0f / ACCEL_FSR)   /* 16384 LSB/g */
 #define GYRO_LSB    (32768.0f / GYRO_FSR)    /* 131.072 LSB/(°/s) */
 
-/*===========================================================================
- * DLPF (数字低通滤波器) 配置说明
- *
- * ICM20948 的陀螺仪和加速度计各有一个可配置的 DLPF。
- * 当前配置 (GYRO_CONFIG_1=0x00, ACCEL_CONFIG=0x00):
- *   - 陀螺仪 DLPFCFG=0 → BW = 196.6 Hz, 延迟 = 1.93 ms
- *   - 加速度计 DLPFCFG=0 → BW = 246.0 Hz, 延迟 = 1.14 ms
- *
- * 平衡车推荐值 (降低振动噪声):
- *   - GYRO_CONFIG_1  = 0x06: ±250dps, DLPFCFG=3 → BW=36.1Hz, 延迟=11.34ms
- *   - ACCEL_CONFIG   = 0x06: ±2g,    DLPFCFG=3 → BW=41.1Hz, 延迟=11.05ms
- *
- * 如需启用推荐值，将下面两行改为 0x06（注意这会增加 ~10ms 延迟）
- *===========================================================================*/
-#define GYRO_DLPF_CFG   0x00    /* GYRO_CONFIG_1 完整值 */
-#define ACCEL_DLPF_CFG  0x00    /* ACCEL_CONFIG 完整值 */
+/* DLPF寄存器在imu.c的IMU_Init中直接写入0x19；此处不再保留未使用的配置宏。 */
 
 /*===========================================================================
  * 姿态更新周期

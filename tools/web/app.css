@@ -7,3 +7,5 @@
 .metric .feedback-target,.metric .unit-conversion{display:block}.feedback-target span{white-space:normal}
 
 .position-result{margin-top:20px;padding:20px 24px}.position-result h2{margin:6px 0}.position-result p{font-size:12px;line-height:1.8}.position-result .field-hint{margin-bottom:0}#position-options{margin-top:12px}#position-max{margin-top:5px}
+
+#event-log-path{overflow-wrap:anywhere}

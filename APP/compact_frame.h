@@ -1,11 +1,11 @@
 #ifndef C03D_COMPACT_FRAME_H
-#define C03D_COMPACT_FRAME_H
+#define C03D_COMPACT_FRAME_H /* 头文件保护，防止重复包含。 */
 #include <stdint.h>
-#define COMPACT_VERSION 2U
-#define COMPACT_MAX_PAYLOAD 64U
-#define COMPACT_OVERHEAD 10U
-#define COMPACT_MAX_FRAME (COMPACT_MAX_PAYLOAD + COMPACT_OVERHEAD)
-#define COMPACT_RX_TIMEOUT_MS 50U
+#define COMPACT_VERSION 2U /* 二进制下行协议版本号2。 */
+#define COMPACT_MAX_PAYLOAD 64U /* 单条下行帧的最大载荷长度，单位字节。 */
+#define COMPACT_OVERHEAD 10U /* 帧头2字节、固定头6字节、CRC2字节，共10字节。 */
+#define COMPACT_MAX_FRAME (COMPACT_MAX_PAYLOAD + COMPACT_OVERHEAD) /* 最大下行帧长度，用于编译期确定收发缓存大小。 */
+#define COMPACT_RX_TIMEOUT_MS 50U /* 不完整下行帧的组帧超时，单位ms。 */
 typedef struct {
     uint8_t command, length, flags;
     uint16_t sequence;

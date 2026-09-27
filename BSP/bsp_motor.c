@@ -11,7 +11,7 @@ extern TIM_HandleTypeDef htim1, htim10, htim11;
 static uint32_t Motor_Compare(TIM_HandleTypeDef *timer, float magnitude)
 {
     uint32_t period = __HAL_TIM_GET_AUTORELOAD(timer) + 1U;
-    uint32_t compare = (uint32_t)((float)period * magnitude / MOTOR_DUTY_SCALE);
+    uint32_t compare = (uint32_t)((float)period * magnitude / MOTOR_DUTY_MAX);
     /* TIM1/10/11的CCR为16位；ARR=65535时无法用CCR=65536表达满占空比。 */
     return compare > 65535U ? 65535U : compare;
 }

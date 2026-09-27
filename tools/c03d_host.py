@@ -79,8 +79,10 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
     if command == SET_DISTANCE:
         if type(task_id) is not int or not 1 <= task_id <= UINT32_MASK:
             raise ValueError("distance task_id must be nonzero uint32, increasing per session")
-        if max_rpm is None or not math.isfinite(max_rpm) or not 0 < max_rpm <= 300:
-            raise ValueError("distance max_rpm must be in (0,300]")
+        if max_rpm is None or not math.isfinite(max_rpm) or not 0 < max_rpm <= FLOAT32_MAX:
+            raise ValueError("distance max_rpm must be a positive finite float32 value")
+        if _f32(max_rpm) == 0:
+            raise ValueError("distance max_rpm is too small for float32")
         if max(abs(a), abs(b)) > 20:
             raise ValueError("relative wheel distances must be in [-20,20] metres")
     elif task_id is not None or max_rpm is not None:

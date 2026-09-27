@@ -1,10 +1,7 @@
 #ifndef _SPEED_PI_H_
-#define _SPEED_PI_H_
+#define _SPEED_PI_H_ /* 头文件保护，防止重复包含。 */
 #include "bsp_system.h"
 #include "motor_config.h"
-#define SPEED_PI_COMMAND_TIMEOUT_MS MOTOR_COMMAND_TIMEOUT_MS
-/* 保持原速度环的归一化输出上限；独立于直接PWM支持的100%。 */
-#define SPEED_PI_OUTPUT_LIMIT MOTOR_SPEED_PWM_LIMIT
 typedef struct {
     float kp, ki; /* ki 是每个 5 ms 周期的离散积分系数。 */
     float error_last, output, output_limit;

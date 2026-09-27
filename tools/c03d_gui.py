@@ -180,7 +180,7 @@ class Plot(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self, demo=False, engine=None):
         super().__init__()
-        self.engine = engine or ConsoleEngine()
+        self.engine = engine or ConsoleEngine(event_log_dir=ROOT / "recordings" / "events")
         self.settings = QSettings("C03D", "RescueConsole")
         self.snapshot = {}
         self.last_error = ""
@@ -258,7 +258,7 @@ class MainWindow(QMainWindow):
         form.addRow("刷新周期",self.period)
         self.duration=spin(0,3600,5,1," s");form.addRow("持续时长",self.duration)
         self.duration_label=form.labelForField(self.duration)
-        self.position_max=spin(.001,300,60,3," rpm");form.addRow("位置速度上限",self.position_max)
+        self.position_max=spin(.001,h.FLOAT32_MAX,60,3," rpm");form.addRow("位置速度上限",self.position_max)
         self.position_max_label=form.labelForField(self.position_max)
         self.position_max.hide();self.position_max_label.hide()
         tip=label("0 s = 持续运行，直到停车。\n输入框改值后需点击「应用目标」。\n速度目标不再限制±100 rpm。\nPWM：90=9%，900=90%，1000=100%。")
@@ -337,6 +337,7 @@ class MainWindow(QMainWindow):
         diagnostics=QWidget();v=QVBoxLayout(diagnostics)
         self.stats=label("连接后显示链路统计");self.stats.setWordWrap(True);v.addWidget(self.stats)
         self.ack_label=label("ACK：尚无应答");self.ack_label.setWordWrap(True);v.addWidget(self.ack_label)
+        self.event_log_label=label("事件日志准备中");self.event_log_label.setWordWrap(True);v.addWidget(self.event_log_label)
         v.addWidget(label("最近发送帧 / HEX"));self.hex_view=QPlainTextEdit();self.hex_view.setReadOnly(True);self.hex_view.setMaximumHeight(85);v.addWidget(self.hex_view)
         row=QHBoxLayout();row.addWidget(label("事件日志"));row.addStretch()
         row.addWidget(button("导出日志",self.export_log));row.addWidget(button("清空日志",lambda:self.logs.clear()));v.addLayout(row)
@@ -484,8 +485,8 @@ class MainWindow(QMainWindow):
         limits=((-h.FLOAT32_MAX,h.FLOAT32_MAX),(0,1000),(-20,20))[int(c['mode'])]
         bounds={'ttl':(80,400),'period':(5,100),'duration':(0,3600),'kp':(0,100),'ki':(0,100),'a':limits,'b':limits}
         maximum=c.get('max_rpm',60)
-        if type(maximum) not in (int,float) or not math.isfinite(maximum) or not .001<=maximum<=300:
-            raise ValueError("位置速度上限必须在0.001..300 rpm")
+        if type(maximum) not in (int,float) or not math.isfinite(maximum) or not .001<=maximum<=h.FLOAT32_MAX:
+            raise ValueError("位置速度上限必须不小于0.001 rpm，且在有限float32范围内")
         if any(not low<=c[k]<=high for k,(low,high) in bounds.items()):
             raise ValueError("配置参数超出范围")
         self.port.setEditText(c['port']);self.baud.setCurrentText(str(c['baud']))
@@ -589,6 +590,7 @@ class MainWindow(QMainWindow):
             for value in self.metric_mps:value.setText('— m/s')
             for i in range(32):self.table.item(i,3).setText('—')
         if s:
+            self.event_log_label.setText(s.get('event_log_error') or "事件自动保存："+s.get('event_log_path','未启用'))
             self.stats.setText(f"RX {s['rx_frames']}帧 / {s['rx_bytes']}B   TX {s['tx_frames']}帧 / {s['tx_bytes']}B   "
                 f"平均 {s['fps']:.1f} Hz\n遥测序号间隙 {s['gaps']}（含板端跳帧）  主机解析丢弃 {s['discarded']}B")
             if self.hex_view.toPlainText()!=s['last_tx']:self.hex_view.setPlainText(s['last_tx'])

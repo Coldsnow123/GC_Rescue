@@ -10,8 +10,8 @@
 #include <math.h>
 #include <string.h>
 
-#define RX_RING_SIZE 1024U
-#define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U))
+#define RX_RING_SIZE 1024U /* 每路串口接收环形缓存容量，单位字节。 */
+#define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U)) /* 32个float32加4字节JustFloat尾标，共132字节。 */
 typedef struct {
     uint8_t bytes[RX_RING_SIZE];
     volatile uint16_t read,write;
@@ -30,7 +30,7 @@ static uint16_t telemetry_sequence;
 /* 单一运动控制权；协议主循环是唯一写者。TIM4独立管理到期停机。 */
 static int8_t owner=-1;
 static uint32_t session,claim_deadline;
-#define SESSION_HISTORY_SIZE 16U
+#define SESSION_HISTORY_SIZE 16U /* 保存最近16个会话，防止有效期内旧会话重新取得控制权。 */
 typedef struct { uint32_t id,until; } SessionHistory;
 static SessionHistory history[SESSION_HISTORY_SIZE];
 static uint8_t session_slot;
@@ -44,7 +44,7 @@ static UART_HandleTypeDef *PortHandle(uint8_t port)
 static void RetireSession(void)
 {
     /* OPEN时就占住记录；停机后保留整个最大有效期窗口，满表时拒绝OPEN。 */
-    if(owner>=0) { history[session_slot].until=HAL_GetTick()+PROTOCOL_TARGET_TTL_MAX_MS; }
+    if(owner>=0) { history[session_slot].until=HAL_GetTick()+MOTOR_DEADLINE_MAX_MS; }
     owner=-1; session=0U; was_armed=0U;
     memset(&last_applied,0,sizeof(last_applied));
 }
@@ -117,7 +117,7 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
     sid=Compact_ReadU32(f->payload);deadline=Compact_ReadU32(f->payload+4U);
     if(sid==0U) {return PROTO_STATUS_BAD_ARGUMENT;}
     remaining=(int32_t)(deadline-HAL_GetTick());
-    if(remaining<=0 || remaining>(int32_t)PROTOCOL_TARGET_TTL_MAX_MS) {return PROTO_STATUS_EXPIRED;}
+    if(remaining<=0 || remaining>(int32_t)MOTOR_DEADLINE_MAX_MS) {return PROTO_STATUS_EXPIRED;}
     if(f->command==PROTO_CMD_OPEN_SESSION) {
         unsigned i;
         int free_slot=-1;

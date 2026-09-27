@@ -97,6 +97,14 @@ class GuiTests(unittest.TestCase):
         serial=self.w.engine.serial;self.w.close();self.app.processEvents()
         self.assertFalse(serial.armed);self.assertTrue(serial.closed)
 
+    def test_position_speed_above_300_config_and_send(self):
+        config=self.w.config();config.update(mode=2,a=.5,b=.5,max_rpm=600)
+        self.w.apply_config(config)
+        self.assertEqual(self.w.position_max.value(),600)
+        self.w.confirm.setChecked(True);self.w.start_btn.click()
+        self.wait_for(lambda:self.w.snapshot.get('controlling'))
+        self.assertEqual(self.w.engine.serial.distance_task[-1],600)
+
     def test_position_panel_start_stop_complete(self):
         self.w.mode.setCurrentIndex(2)
         self.assertTrue(self.w.position_max.isVisible())

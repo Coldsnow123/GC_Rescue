@@ -1,5 +1,5 @@
 #ifndef _BUZZER_H_
-#define _BUZZER_H_
+#define _BUZZER_H_ /* 头文件保护，防止重复包含。 */
 
 #include "main.h"
 #include <stdint.h>

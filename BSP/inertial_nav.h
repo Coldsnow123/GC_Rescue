@@ -1,5 +1,5 @@
 #ifndef C03D_INERTIAL_NAV_H
-#define C03D_INERTIAL_NAV_H
+#define C03D_INERTIAL_NAV_H /* 头文件保护，防止重复包含。 */
 
 #include <stdint.h>
 

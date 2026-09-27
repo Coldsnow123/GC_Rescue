@@ -48,10 +48,15 @@ class KinematicsTests(unittest.TestCase):
         client.set_distance(1,.5,-.5,60)
         client.send_distance(1,.5,-.5,60)
         self.assertEqual(h.decode_command(serial.writes[-1])[2][8:],h.decode_command(serial.writes[-2])[2][8:])
-        for args in ((0,1,1,60),(1,21,0,60),(1,0,0,0),(1,0,0,301),(1,float('nan'),0,60)):
+        for args in ((0,1,1,60),(1,21,0,60),(1,0,0,0),(1,0,0,float("inf")),(1,0,0,1e39),(1,0,0,-1),(1,0,0,1e-50),(1,float('nan'),0,60)):
             task,a,b,maximum=args
             with self.assertRaises(ValueError):
                 h.build_command(9,1,a,b,session=1,deadline=2,task_id=task,max_rpm=maximum)
+
+    def test_distance_speed_above_300_preserved(self):
+        for maximum in (301, 600, 1200, h.FLOAT32_MAX):
+            frame=h.build_command(9,1,.5,-.5,session=1,deadline=250,task_id=1,max_rpm=maximum)
+            self.assertEqual(struct.unpack('<IIIfff',h.decode_command(frame)[2])[-1],maximum)
 
     def test_telemetry_units_and_position_flags(self):
         values=list(h.decode_frame(telemetry(),32));values[:4]=[60,-60,120,-120];values[31]=24
