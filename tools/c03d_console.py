@@ -31,6 +31,10 @@ class DemoSerial:
         self.closed = False
         self.silent = False
         self.writes = deque(maxlen=1000)
+        self.distance_task = None
+        self.travel = [0.0, 0.0]
+        self.settle = [0.0, 0.0]
+        self.distance_done = [False, False]
 
     def tick(self):
         return int((time.monotonic() - self.started) * 1000) & h.UINT32_MASK
@@ -39,6 +43,7 @@ class DemoSerial:
         now = time.monotonic()
         if now - self.last_sample < .02 or self.silent:
             return
+        dt = min(.1, now-self.last_sample) if self.last_sample else .02
         self.last_sample = now
         tick = self.tick()
         if self.session and tick >= self.deadline:
@@ -46,13 +51,29 @@ class DemoSerial:
             self.session = None
             self.target = [0.0, 0.0]
             self.timeout = True
+            self.mode = "speed"
+        if self.mode == "position" and self.armed:
+            _, a, b, maximum = self.distance_task
+            for i, distance in enumerate((a, b)):
+                error = distance-self.travel[i]
+                if self.distance_done[i]:
+                    self.target[i] = 0.0
+                elif abs(error) <= .003:
+                    self.target[i] = 0.0
+                    self.settle[i] = self.settle[i]+dt if abs(self.rpm[i]) <= 5 else 0.0
+                    self.distance_done[i] = self.settle[i] >= .1
+                else:
+                    self.settle[i] = 0.0
+                    self.target[i] = max(-maximum, min(maximum, h.mps_to_rpm(2*error)))
         for i in range(2):
             desired = self.target[i] * .08 if self.mode == "pwm" else self.target[i]
             self.rpm[i] += .16 * ((desired if self.armed else 0) - self.rpm[i])
+            if self.mode == "position" and self.armed:
+                self.travel[i] += h.rpm_to_mps(self.rpm[i])*dt
         t = tick * .001
         v = [0.0] * 32
         v[:2] = self.rpm
-        v[2:4] = self.target if self.mode == "speed" else [0.0, 0.0]
+        v[2:4] = self.target if self.mode != "pwm" else [0.0, 0.0]
         v[4:7] = [.004 * math.sin(t), .003 * math.cos(t), 1.0]
         v[7:10] = [.05 * math.cos(t), .04 * math.sin(t), .2 * math.sin(t/3)]
         v[10:13] = [.5 * math.sin(t), .3 * math.cos(t), .6 * math.sin(t/3)]
@@ -61,6 +82,8 @@ class DemoSerial:
         v[19:24] = [h._board_uptime(tick), int(self.armed), *self.ack]
         v[27:32] = [1 if self.baudrate == 921600 else 0, 3030, 1,
                      self.sample, (4 if self.mode == "pwm" else 0) | (2 if self.timeout else 0)]
+        if self.mode == "position":
+            v[31] |= 8 | (16 if all(self.distance_done) else 0)
         self.sample = (self.sample + 1) & 65535
         self.data.extend(h.encode_channels(v))
 
@@ -85,6 +108,7 @@ class DemoSerial:
         status = 0
         if cmd == h.STOP:
             self.armed, self.session, self.target = False, None, [0.0, 0.0]
+            self.mode = "speed"
         elif payload:
             sid, deadline = struct.unpack_from("<II", payload)
             if not 0 < deadline - self.tick() <= h.MAX_TTL_MS:
@@ -98,6 +122,21 @@ class DemoSerial:
                 status = 4
             elif cmd == h.RUN:
                 self.armed, self.deadline, self.timeout = True, deadline, False
+                self.distance_task = None
+            elif cmd == h.SET_DISTANCE:
+                task = struct.unpack_from("<Ifff", payload, 8)
+                if not self.armed:
+                    status = 2
+                elif self.distance_task and task[0] <= self.distance_task[0]:
+                    if task != self.distance_task or self.mode != "position":
+                        status = 6
+                    else:
+                        self.deadline = deadline
+                else:
+                    self.distance_task = task
+                    self.travel, self.settle = [0.0, 0.0], [0.0, 0.0]
+                    self.distance_done = [task[1] == 0, task[2] == 0]
+                    self.mode, self.deadline = "position", deadline
             elif cmd in (h.SET_SPEED, h.SET_PWM):
                 if not self.armed:
                     status = 2
@@ -167,6 +206,8 @@ class ConsoleEngine:
         self.thread = None
         self.serial = self.client = None
         self.motion = None
+        self.position_task = None
+        self.next_task_id = 0
         self.state = "未连接"
         self.error = ""
         self.endpoint = ""
@@ -253,6 +294,8 @@ class ConsoleEngine:
 
     def _stop(self, reason, explicit=False):
         owned = bool(self.client and self.client.may_control)
+        if self.position_task and self.position_task["status"] == "运行中":
+            self.position_task = dict(self.position_task, status="已中止", reason=reason)
         self.motion = None
         sent = self.client.stop_best_effort() if self.client and (owned or explicit) else False
         self.state = "停车已发送，等待反馈" if sent else ("已连接 · 监视" if self.client else "未连接")
@@ -302,6 +345,7 @@ class ConsoleEngine:
             self.rx_frames = self.rx_bytes = self.tx_frames = self.tx_bytes = 0
             self.sample_gaps, self.last_sample = 0, None
             self.samples.clear()
+            self.position_task = None
             self.connected_at = time.monotonic()
             self.endpoint = "离线演示（模拟数据）" if self.demo else args["port"]
             self.state, self.error = "串口已打开 · 等待遥测", ""
@@ -314,9 +358,14 @@ class ConsoleEngine:
             raise RuntimeError("请先连接串口或进入离线演示")
         if action in ("start", "apply"):
             cmd = args["command"]
-            if cmd not in (h.SET_SPEED, h.SET_PWM):
-                raise ValueError("仅支持速度或PWM")
-            h.build_command(cmd, 1, args["a"], args["b"], session=1, deadline=1)
+            if cmd not in (h.SET_SPEED, h.SET_PWM, h.SET_DISTANCE):
+                raise ValueError("仅支持速度、PWM或位置环")
+            position = cmd == h.SET_DISTANCE
+            # 位置任务只允许从停止状态显式开始，避免将编辑值误作新增行程。
+            if action == "apply" and (position or (self.motion and self.motion["command"] == h.SET_DISTANCE)):
+                raise ValueError("位置任务请先停车，再开始新行程")
+            extra = dict(task_id=1, max_rpm=args.get("max_rpm", 60.0)) if position else {}
+            h.build_command(cmd, 1, args["a"], args["b"], session=1, deadline=1, **extra)
             period, duration = float(args["period"]), float(args["duration"])
             if not math.isfinite(duration) or not 0 <= duration <= 3600:
                 raise ValueError("持续时间必须在0..3600秒")
@@ -329,10 +378,20 @@ class ConsoleEngine:
                 self.error = ""
             elif not self.motion:
                 raise RuntimeError("当前未在控制；请显式使能并开始")
-            self.client.send_target(cmd, args["a"], args["b"])
-            self.motion = dict(args, period=period, end=time.monotonic()+duration if duration else None)
+            if position:
+                self.next_task_id = self.next_task_id % h.UINT32_MASK + 1
+                extra["task_id"] = self.next_task_id
+                # ACK成功之后才允许用后续遥测判定本次任务到位。
+                self.client.set_distance(extra["task_id"], args["a"], args["b"], extra["max_rpm"])
+                self.position_task = dict(task_id=extra["task_id"], a=args["a"], b=args["b"],
+                                          max_rpm=extra["max_rpm"], status="运行中", reason="等待下位机到位反馈")
+                duration = 30.0  # 位置模式：到位停车，30秒为最大等待时间。
+            else:
+                self.client.send_target(cmd, args["a"], args["b"])
+                self.position_task = None
+            self.motion = dict(args, extra=extra, period=period, end=time.monotonic()+duration if duration else None)
             self.next_target = time.monotonic()+period
-            self.state = "控制中 · PWM" if cmd == h.SET_PWM else "控制中 · 速度环"
+            self.state = "控制中 · 位置环" if position else "控制中 · PWM" if cmd == h.SET_PWM else "控制中 · 速度环"
             self.log(f"{'开始' if action == 'start' else '更新'}目标 A={args['a']:g}, B={args['b']:g}")
         elif action == "pi":
             opened = self.client.session is None
@@ -408,10 +467,13 @@ class ConsoleEngine:
             if not self.client.armed or age > .2 or self.client._reset_seen:
                 self._stop("反馈失效/下位机锁止，需手动重新使能")
                 self.error = "运动已停止：检查反馈、ACK和连接"
+            elif self.motion["command"] == h.SET_DISTANCE and self.client.latest.position_done:
+                self.position_task = dict(self.position_task, status="已到位", reason="下位机报告两轮到位；已发送STOP")
+                self._stop("位置任务已到位")
             elif self.motion["end"] and now >= self.motion["end"]:
-                self._stop("设定时长结束")
+                self._stop("位置任务30秒超时" if self.motion["command"] == h.SET_DISTANCE else "设定时长结束")
             elif now >= self.next_target:
-                self.client.send_target(self.motion["command"], self.motion["a"], self.motion["b"])
+                self.client.send_target(self.motion["command"], self.motion["a"], self.motion["b"], **self.motion["extra"])
                 # 不补发过期调度周期，不突发发送积压目标。
                 self.next_target = now + self.motion["period"]
         elif self.latest and not self.latest.armed:
@@ -425,6 +487,8 @@ class ConsoleEngine:
         now = time.monotonic()
         snapshot = dict(state=self.state, error=self.error, endpoint=self.endpoint, demo=self.demo,
                         connected=self.client is not None, controlling=self.motion is not None,
+                        motion_command=self.motion["command"] if self.motion else None,
+                        position_task=dict(self.position_task) if self.position_task else None,
                         completed_id=self.completed_id, completed_error=self.completed_error,
                         latest=self.latest.values if self.latest else None,
                         age=now-self.client.latest_at if self.client and self.client.latest else None,

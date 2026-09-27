@@ -81,11 +81,44 @@ class GuiTests(unittest.TestCase):
         config['a']=float('nan')
         with self.assertRaises(ValueError):self.w.apply_config(config)
 
+    def test_speed_above_100_and_config_import(self):
+        config=self.w.config();config.update(mode=0,a=260,b=-300)
+        self.w.apply_config(config)
+        self.assertEqual(self.w.a.value(),260);self.assertEqual(self.w.b.value(),-300)
+        self.assertEqual(self.w.target_mps[0].text(),"0.8849 m/s")
+        self.assertEqual(self.w.target_mps[1].text(),"-1.0210 m/s")
+        self.w.confirm.setChecked(True);self.w.start_btn.click()
+        self.wait_for(lambda:self.w.snapshot.get('controlling'))
+        self.assertEqual(self.w.engine.serial.target,[260,-300])
+
     def test_window_close_stops_active_motion(self):
         self.w.confirm.setChecked(True);self.w.start_btn.click()
         self.wait_for(lambda:self.w.snapshot.get('controlling'))
         serial=self.w.engine.serial;self.w.close();self.app.processEvents()
         self.assertFalse(serial.armed);self.assertTrue(serial.closed)
+
+    def test_position_panel_start_stop_complete(self):
+        self.w.mode.setCurrentIndex(2)
+        self.assertTrue(self.w.position_max.isVisible())
+        self.assertFalse(self.w.duration.isVisible())
+        self.w.a.setValue(.5);self.w.b.setValue(-.5);self.w.position_max.setValue(45)
+        self.w.confirm.setChecked(True);self.w.start_btn.click()
+        self.wait_for(lambda:self.w.snapshot.get('controlling'))
+        self.assertFalse(self.w.apply_btn.isEnabled());self.assertFalse(self.w.mode.isEnabled())
+        self.assertIn('0.500',self.w.position_result.text())
+        out=ROOT/'build'/'tests';out.mkdir(parents=True,exist_ok=True)
+        self.assertTrue(self.w.grab().save(str(out/'gui-position.png')))
+        self.w.zero_btn.click()
+        self.wait_for(lambda:not self.w.snapshot.get('controlling'))
+        self.assertIn('已中止',self.w.position_result.text())
+        self.w.a.setValue(.015);self.w.b.setValue(0)
+        self.w.confirm.setChecked(True);self.w.start_btn.click()
+        self.wait_for(lambda:'已到位' in self.w.position_result.text(),timeout=3)
+        self.assertFalse(self.w.confirm.isChecked())
+        self.assertFalse(self.w.engine.serial.armed)
+        config=self.w.config();self.w.mode.setCurrentIndex(0);self.w.apply_config(config)
+        self.assertEqual(self.w.mode.currentIndex(),2)
+        self.assertEqual(self.w.position_max.value(),45)
 
 
 if __name__=='__main__':unittest.main()

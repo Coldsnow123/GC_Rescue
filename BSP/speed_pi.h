@@ -12,6 +12,7 @@ typedef struct {
 /* PI数学在speed_pi.c；下面的控制API在motor_control.c，保持原调用接口。 */
 void SpeedPI_Reset(SpeedPI *pi);
 void SpeedPI_Init(SpeedPI *pi, float kp, float ki, float limit);
+/* 内部运算溢出返回NAN；控制层必须撤销两轮输出并锁止。 */
 float SpeedPI_Update(SpeedPI *pi, float target_rpm, float measured_rpm);
 void SpeedPI_ControlInit(void);
 void SpeedPI_SetTarget(float target_a_rpm, float target_b_rpm);
@@ -20,6 +21,11 @@ uint8_t SpeedPI_TrySetTarget(float target_a_rpm, float target_b_rpm);
 uint8_t SpeedPI_TrySetPwm(float duty_a, float duty_b);
 uint8_t SpeedPI_TrySetTargetUntil(float target_a_rpm,float target_b_rpm,uint32_t valid_until);
 uint8_t SpeedPI_TrySetPwmUntil(float duty_a,float duty_b,uint32_t valid_until);
+enum { DISTANCE_ACCEPTED, DISTANCE_NOT_ARMED, DISTANCE_BAD_ARGUMENT, DISTANCE_STALE };
+uint8_t SpeedPI_TrySetDistanceUntil(uint32_t task_id, float a_m, float b_m,
+                                   float max_rpm, uint32_t valid_until);
+uint8_t SpeedPI_IsPositionMode(void);
+uint8_t SpeedPI_PositionDone(void);
 void SpeedPI_DisarmTimeout(void);
 uint8_t SpeedPI_TryEnableUntil(uint32_t valid_until);
 uint8_t SpeedPI_CommandExpired(void);

@@ -241,15 +241,29 @@ class MainWindow(QMainWindow):
         tip=label("USART3：921600 · USART2：115200\n同一串口不能同时被VOFA与本工具占用。")
         tip.setWordWrap(True);form.addRow(tip);self.control_layout.addWidget(group)
         group=QGroupBox("02  双轮控制");form=QFormLayout(group)
-        self.mode=QComboBox();self.mode.addItems(["速度闭环 / rpm", "直接PWM / 千分比"])
+        self.mode=QComboBox();self.mode.addItems(["速度闭环 / rpm", "直接PWM / 千分比", "位置环 / 相对距离 m"])
         self.mode.currentIndexChanged.connect(self.mode_changed);form.addRow("控制方式",self.mode)
-        self.a=spin(-100,100,0,3);self.b=spin(-100,100,0,3)
-        form.addRow("A轮目标",self.a);form.addRow("B轮目标",self.b)
+        self.a=spin(-h.FLOAT32_MAX,h.FLOAT32_MAX,0,3);self.b=spin(-h.FLOAT32_MAX,h.FLOAT32_MAX,0,3)
+        self.target_mps=[]
+        self.target_labels=[]
+        for title,field in (("A轮目标 / rpm",self.a),("B轮目标 / rpm",self.b)):
+            container=QWidget();column=QVBoxLayout(container);column.setContentsMargins(0,0,0,0)
+            field.setMinimumWidth(0);field.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+            container.setMinimumWidth(0);container.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+            column.addWidget(field);hint=label("0.0000 m/s");hint.setWordWrap(True);column.addWidget(hint)
+            self.target_mps.append(hint);form.addRow(title,container)
+            self.target_labels.append(form.labelForField(container))
+            field.valueChanged.connect(self.update_target_units)
         self.period=QSpinBox();self.period.setRange(5,100);self.period.setValue(20);self.period.setSuffix(" ms")
         form.addRow("刷新周期",self.period)
         self.duration=spin(0,3600,5,1," s");form.addRow("持续时长",self.duration)
-        tip=label("0 s = 持续运行，直到停车。\n输入框改值后需点击「应用目标」。\nPWM：0..1000浮点，500.5=50.05%。")
+        self.duration_label=form.labelForField(self.duration)
+        self.position_max=spin(.001,300,60,3," rpm");form.addRow("位置速度上限",self.position_max)
+        self.position_max_label=form.labelForField(self.position_max)
+        self.position_max.hide();self.position_max_label.hide()
+        tip=label("0 s = 持续运行，直到停车。\n输入框改值后需点击「应用目标」。\n速度目标不再限制±100 rpm。\nPWM：90=9%，900=90%，1000=100%。")
         tip.setWordWrap(True);form.addRow(tip)
+        self.control_tip=tip
         self.confirm=QCheckBox("已确认轮子可安全转动")
         self.confirm.stateChanged.connect(self.refresh_controls);form.addRow(self.confirm)
         self.start_btn=button("使能并开始控制",self.start_motion,"primary");form.addRow(self.start_btn)
@@ -274,10 +288,12 @@ class MainWindow(QMainWindow):
 
     def make_tabs(self):
         overview=QWidget();v=QVBoxLayout(overview)
-        cards=QHBoxLayout();self.metrics=[]
+        cards=QHBoxLayout();self.metrics=[];self.metric_mps=[]
         for title in ("A轮实际 / rpm","B轮实际 / rpm","底盘使能","反馈年龄 / ms"):
             box=QGroupBox(title);inner=QVBoxLayout(box);value=label("—","metric")
             inner.addWidget(value);cards.addWidget(box);self.metrics.append(value)
+            if len(self.metrics)<=2:
+                converted=label("— m/s");inner.addWidget(converted);self.metric_mps.append(converted)
         v.addLayout(cards)
         self.speed_plot=Plot([0,1,2,3],"轮速响应：实测与目标","rpm");v.addWidget(self.speed_plot,1)
         legend=QHBoxLayout()
@@ -285,6 +301,8 @@ class MainWindow(QMainWindow):
             item=label("━━ "+text);item.setStyleSheet("color:"+COLORS[i]);legend.addWidget(item)
         legend.addStretch();v.addLayout(legend)
         self.motion_label=label("尚未下发运动目标");v.addWidget(self.motion_label)
+        self.position_result=label("位置环：等待开始");self.position_result.setWordWrap(True)
+        v.addWidget(self.position_result);self.position_result.hide()
         note=label("直接PWM模式的ch2/3仍为0；它们不是PWM回读。A/B与物理左/右轮的对应以实际接线为准。","notice")
         note.setWordWrap(True);v.addWidget(note)
         controls=QHBoxLayout();self.pause=QCheckBox("暂停曲线显示（继续采集/控制）")
@@ -325,7 +343,7 @@ class MainWindow(QMainWindow):
         self.logs=QPlainTextEdit();self.logs.setReadOnly(True);self.logs.document().setMaximumBlockCount(1200);v.addWidget(self.logs,1)
         self.tabs.addTab(diagnostics,"协议与日志")
         help_page=QWidget();v=QVBoxLayout(help_page)
-        help_text=label("操作顺序\n\n1. 选择正确端口与波特率，连接后检查32路遥测。\n2. 选择速度或PWM，填写A/B目标、周期和时长。\n3. 确认轮子安全后，点击「使能并开始控制」。\n4. 修改目标后点击「应用目标」；Esc / F12立即发STOP。\n5. 控制结束、失联或程序退出后，需要手动重新使能。\n\n当前已实现\n\n速度、双轮浮点PWM、PI调参、查询、使能与停车。\n\n尚未接入固件的业务\n\n车体距离/位置、航向目标、LED、蜂鸣器。界面不发送不存在的命令。\n\n比赛分工\n\n鲁班猫负责自主任务决策；本界面用于开发调试，不是比赛中的遥控入口。\n上行JustFloat不带CRC；软件STOP和看门狗不能替代硬件急停。")
+        help_text=label("操作顺序\n\n1. 选择正确端口与波特率，连接后检查32路遥测。\n2. 选择速度、PWM或位置环；位置环输入相对距离m和速度上限rpm。\n3. 确认轮子安全后，点击「使能并开始控制」。\n4. 修改目标后点击「应用目标」；Esc / F12立即发STOP。\n5. 控制结束、失联或程序退出后，需要手动重新使能。\n\n当前已实现\n\n速度、双轮浮点PWM、位置环、PI调参、查询、使能与停车。位置任务到位自动停车，最长30秒；新行程先停车再开始。\n\n尚未接入固件的业务\n\n航向目标、LED、蜂鸣器。界面不发送不存在的命令。\n\n比赛分工\n\n鲁班猫负责自主任务决策；本界面用于开发调试，不是比赛中的遥控入口。\n上行JustFloat不带CRC；软件STOP和看门狗不能替代硬件急停。")
         help_text.setWordWrap(True);help_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(help_text);v.addStretch();v.addWidget(button("查看详细使用说明",self.open_manual));self.tabs.addTab(help_page,"使用说明")
         self.plots=[self.speed_plot,self.imu_plot,self.nav_plot]
@@ -365,16 +383,32 @@ class MainWindow(QMainWindow):
         self.post("connect",port="DEMO",baud=int(self.baud.currentText()),ttl=self.ttl.value(),demo=True)
 
     def mode_changed(self):
-        maximum=1000 if self.mode.currentIndex() else 100
-        minimum=0 if self.mode.currentIndex() else -100
+        mode=self.mode.currentIndex()
+        maximum=(h.FLOAT32_MAX,1000,20)[mode]
+        minimum=(-h.FLOAT32_MAX,0,-20)[mode]
         if hasattr(self,"a"):
             self.a.setRange(minimum,maximum);self.b.setRange(minimum,maximum)
             self.a.setValue(0);self.b.setValue(0)
+            self.update_target_units()
+            for wheel,item in zip(("A","B"),self.target_labels):
+                item.setText(f"{wheel}轮目标 / {('rpm','‰','m')[mode]}")
+            self.duration.setVisible(mode!=2);self.duration_label.setVisible(mode!=2)
+            self.position_max.setVisible(mode==2);self.position_max_label.setVisible(mode==2)
+            self.control_tip.setText("相对本次启动位置，正数前进，负数后退；0保持零输出。到位自动停车，最长30秒。修改行程请先停车。" if mode==2 else
+                "0 s = 持续运行，直到停车。输入框改值后需点击应用目标。PWM：90=9%，900=90%。")
+            self.confirm.setChecked(False)
+            self.refresh_controls()
+
+    def update_target_units(self):
+        if not hasattr(self,"target_mps"):return
+        for hint,field in zip(self.target_mps,(self.a,self.b)):
+            hint.setText("相对本次启动位置" if self.mode.currentIndex()==2 else "PWM不能直接换算成m/s" if self.mode.currentIndex() else f"{h.rpm_to_mps(field.value()):.4f} m/s")
 
     def target_args(self):
-        return dict(command=h.SET_PWM if self.mode.currentIndex() else h.SET_SPEED,
+        return dict(command=(h.SET_SPEED,h.SET_PWM,h.SET_DISTANCE)[self.mode.currentIndex()],
                     a=self.a.value(),b=self.b.value(),period=self.period.value()/1000,
-                    duration=self.duration.value())
+                    duration=30 if self.mode.currentIndex()==2 else self.duration.value(),
+                    max_rpm=self.position_max.value())
 
     def start_motion(self):
         if not self.confirm.isChecked() or self.pending_start:
@@ -386,6 +420,8 @@ class MainWindow(QMainWindow):
         self.post("apply",**self.target_args())
 
     def zero_target(self):
+        if self.mode.currentIndex()==2:
+            self.stop();return
         self.a.setValue(0);self.b.setValue(0)
         if self.snapshot.get("controlling"):
             self.apply_target()
@@ -432,7 +468,8 @@ class MainWindow(QMainWindow):
     def config(self):
         return dict(schema=1,port=self.port.currentText().split("  ")[0],baud=self.baud.currentText(),
                     ttl=self.ttl.value(),mode=self.mode.currentIndex(),a=self.a.value(),b=self.b.value(),
-                    period=self.period.value(),duration=self.duration.value(),kp=self.kp.value(),ki=self.ki.value())
+                    period=self.period.value(),duration=self.duration.value(),kp=self.kp.value(),ki=self.ki.value(),
+                    max_rpm=self.position_max.value())
 
     def apply_config(self,c):
         if c.get("schema")!=1:
@@ -440,12 +477,15 @@ class MainWindow(QMainWindow):
         for name in ("ttl","mode","a","b","period","duration","kp","ki"):
             if name not in c or type(c[name]) not in (int,float) or not math.isfinite(c[name]):
                 raise ValueError("配置字段非法："+name)
-        if c['mode'] not in (0,1) or str(c.get('baud')) not in ("115200","230400","460800","921600"):
+        if c['mode'] not in (0,1,2) or str(c.get('baud')) not in ("115200","230400","460800","921600"):
             raise ValueError("模式或波特率非法")
         if not isinstance(c.get("port"),str) or len(c["port"])>256:
             raise ValueError("串口字段非法")
-        bounds={'ttl':(80,400),'period':(5,100),'duration':(0,3600),'kp':(0,100),'ki':(0,100),
-                'a':(0,1000) if c['mode'] else (-100,100),'b':(0,1000) if c['mode'] else (-100,100)}
+        limits=((-h.FLOAT32_MAX,h.FLOAT32_MAX),(0,1000),(-20,20))[int(c['mode'])]
+        bounds={'ttl':(80,400),'period':(5,100),'duration':(0,3600),'kp':(0,100),'ki':(0,100),'a':limits,'b':limits}
+        maximum=c.get('max_rpm',60)
+        if type(maximum) not in (int,float) or not math.isfinite(maximum) or not .001<=maximum<=300:
+            raise ValueError("位置速度上限必须在0.001..300 rpm")
         if any(not low<=c[k]<=high for k,(low,high) in bounds.items()):
             raise ValueError("配置参数超出范围")
         self.port.setEditText(c['port']);self.baud.setCurrentText(str(c['baud']))
@@ -453,6 +493,7 @@ class MainWindow(QMainWindow):
         for name in ('a','b','duration','kp','ki'):
             getattr(self,name).setValue(c[name])
         self.period.setValue(int(c['period']));self.confirm.setChecked(False)
+        self.position_max.setValue(maximum)
 
     def save_config(self):
         path,_=QFileDialog.getSaveFileName(self,"保存界面配置",str(ROOT/"build"/"console-config.json"),"JSON (*.json)")
@@ -491,18 +532,25 @@ class MainWindow(QMainWindow):
         active=self.snapshot.get('controlling',False)
         age=self.snapshot.get('age')
         fresh=age is not None and age<.2
+        position=self.mode.currentIndex()==2
         for widget in (self.port,self.baud,self.ttl,self.scan,self.connect_btn,self.demo_btn):
             widget.setEnabled(not connected)
         self.disconnect_btn.setEnabled(connected)
         self.start_btn.setEnabled(connected and fresh and not active and not self.pending_start and self.confirm.isChecked())
-        self.apply_btn.setEnabled(active);self.zero_btn.setEnabled(active)
+        self.mode.setEnabled(not active and not self.pending_start)
+        self.apply_btn.setEnabled(active and not position and self.snapshot.get('motion_command')!=h.SET_DISTANCE)
+        self.zero_btn.setEnabled(active)
+        self.start_btn.setText("开始本次行程" if position else "使能并开始控制")
+        self.zero_btn.setText("停止行程" if position else "零目标")
         for widget in (self.pi_btn,self.hello_btn,self.status_btn):
-            widget.setEnabled(connected and fresh)
+            widget.setEnabled(connected and fresh and not active)
         self.record_btn.setEnabled(connected)
 
     def refresh(self):
         self.engine.heartbeat()
         for snapshot in self.engine.drain():
+            if self.snapshot.get('controlling') and not snapshot.get('controlling'):
+                self.confirm.setChecked(False)
             self.snapshot=snapshot
             self.pending_start=False
             for stamp,message in snapshot['logs']:
@@ -513,16 +561,22 @@ class MainWindow(QMainWindow):
             for plot in self.plots:
                 plot.append(snapshot['samples']);plot.stale=snapshot['age'] is None or snapshot['age']>.2
         s=self.snapshot
+        task=s.get('position_task')
+        self.position_result.setVisible(bool(task) or self.mode.currentIndex()==2)
+        self.position_result.setText((f"{'模拟 · ' if s.get('demo') else ''}任务 {task['task_id']} · {task['status']}\n"
+            f"已下发 A {task['a']:.3f} m / B {task['b']:.3f} m，上限 {task['max_rpm']:g} rpm。{task['reason']}\n"
+            "当前遥测未上传两轮累计距离与剩余误差；曲线显示目标与实测轮速。") if task else "位置环：等待开始。距离以本次启动位置为起点。")
         self.badge.setText(("模拟 · " if s.get('demo') and s.get('connected') else "")+s.get('state','未连接'))
         values=s.get('latest')
         if values:
             self.metrics[0].setText(f"{values[0]:.2f}");self.metrics[1].setText(f"{values[1]:.2f}")
-            self.metrics[2].setText("使能" if values[20] else "停机")
+            for i,hint in enumerate(self.metric_mps):hint.setText(f"{h.rpm_to_mps(values[i]):.4f} m/s")
+            self.metrics[2].setText("到位" if int(values[31])&24==24 else "使能" if values[20] else "停机")
             self.metrics[3].setText(f"{s['age']*1000:.0f}")
             for i,value in enumerate(values):
                 self.table.item(i,3).setText(f"{value:.5g}" if i<20 else f"{value:g}")
             flags=int(values[31])
-            self.motion_label.setText(f"板端模式：{'直接PWM' if flags&4 else '速度闭环'}   |   运行 {values[19]:.2f} s   |   "
+            self.motion_label.setText(f"板端模式：{'距离到位' if flags&24==24 else '距离环' if flags&8 else '直接PWM' if flags&4 else '速度闭环'}   |   运行 {values[19]:.2f} s   |   "
                 f"{'数值异常 ' if flags&1 else ''}{'超时锁止 ' if flags&2 else ''}  会话：{s.get('session') or '无'}")
             self.imu_values.setText(f"加速度 / g     X {values[4]:.4f}    Y {values[5]:.4f}    Z {values[6]:.4f}\n"
                 f"陀螺 / °/s      X {values[7]:.3f}    Y {values[8]:.3f}    Z {values[9]:.3f}\n"
@@ -532,6 +586,7 @@ class MainWindow(QMainWindow):
                 +h.STATUS_NAMES.get(int(values[23]),'尚无应答')+f"   |   板端 RX丢弃={values[25]:g} / TX跳帧={values[26]:g}")
         else:
             for value in self.metrics:value.setText('—')
+            for value in self.metric_mps:value.setText('— m/s')
             for i in range(32):self.table.item(i,3).setText('—')
         if s:
             self.stats.setText(f"RX {s['rx_frames']}帧 / {s['rx_bytes']}B   TX {s['tx_frames']}帧 / {s['tx_bytes']}B   "

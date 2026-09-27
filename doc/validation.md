@@ -122,3 +122,17 @@ ELF SHA256=57CBDBD645A059733B4A0407933003CF833300B4FAD29492C379D9F3A4E7F546。�
 
 ## AT8236实机修复（2026-09-27）
 trace_id=at8236-mg370-20260927 | 当前ELF已烧录Verified OK；A唯一电机12V悬空。前快衰减30/50%=0、70%=-131.07、90%=-268.45rpm。改A反馈-1和AT8236慢衰减后，同档为96.27/165.69/234.01/302.34rpm，仍10kHz。20/50/80/-30rpm各4秒，末1秒均值20.16/50.04/79.98/-30.17rpm。四套native含102命令PASS，独立Verifier再编译PASS；用户要求后每次转动前SAPI语音播报。收尾STOP armed=false。详见at8236_motor_debug.md与build/logs/at8236-*。
+
+
+## 取消速度目标业务限幅（2026-09-27）
+trace_id=speed-limit-20260927：4套原生测试PASS，协议109命令；Python unittest discover共52项PASS；tests/test_web.cjs PASS，覆盖±100以外目标及配置导入、PWM动态百分比、原STOP/失联UI保护。截图build/tests/studio-pwm-percent.png经查看确认90=9%、900=90%。cube-cmake Debug构建PASS，Flash45320 B/RAM6040 B，无实物操作。
+
+## 速度单位与位置环最终验收（2026-09-27）
+trace_id=position-mps-20260927 | 最终零距离语义修复和界面布局修复后，5套原生C测试再次PASS（122条协议命令）；此前57项Python全套PASS，Qt5项和Web E2E在最终布局调整后再次PASS。独立审查补充task_id最大值/切模式取消/30秒计时跨uint32回绕/TTL停车，均PASS。
+最终插件cube-cmake Debug构建通过：Flash48076 B / 静态RAM6088 B，目标build/Debug/c03d-rescue-demo.elf。本轮无编译警告；无需CubeMX外设改动。无实物串口、烧录或电机操作。截图build/tests/studio-desktop.png、studio-mobile.png、gui-overview.png均已查看；m/s显示位置和窄屏布局已复核。
+详细API和位置环参数/界限见position_control.md，软件容差3mm不代表实物定位精度。
+
+
+## 2026-09-27 位置环图形调试补齐
+
+网页/Qt新增位置模式、距离和速度上限、状态卡；后台先等待cmd9接受ACK，再固定任务号续期，到位STOP并保留结果。运行期间禁止切换模式或应用新位置。离线位置模拟明确标注。62项Python测试、Edge网页端到端测试通过，含正负距离、零轮、续期不重置、到位停车、不重启、STOP/失联/超时/旧固件拒绝、Qt配置和桌面/390px布局。仅改上位机；无串口运动、无烧录、无固件更改。

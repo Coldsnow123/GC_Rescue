@@ -2,7 +2,9 @@
 #include <math.h>
 #include "motor_config.h"
 
-extern TIM_HandleTypeDef htim9, htim10, htim11;
+/* 逻辑B轮接MOTOR D：PE14/CH4=IN1，PE13/CH3=IN2。
+ * 按IN1/IN2映射保持原B接口的端子极性，不能直接按通道编号平移。 */
+extern TIM_HandleTypeDef htim1, htim10, htim11;
 
 /* 最后一步才转换为CCR整数，保留输入小数。当前ARR=16799，
  * 500.0对应8400，1000.0对应16800（PWM1满占空比）。 */
@@ -10,14 +12,14 @@ static uint32_t Motor_Compare(TIM_HandleTypeDef *timer, float magnitude)
 {
     uint32_t period = __HAL_TIM_GET_AUTORELOAD(timer) + 1U;
     uint32_t compare = (uint32_t)((float)period * magnitude / MOTOR_DUTY_SCALE);
-    /* TIM9/10/11的CCR为16位；ARR=65535时无法用CCR=65536表达满占空比。 */
+    /* TIM1/10/11的CCR为16位；ARR=65535时无法用CCR=65536表达满占空比。 */
     return compare > 65535U ? 65535U : compare;
 }
 
 void motor_init(void)
 {
-    HAL_TIM_PWM_Start(&htim9,  TIM_CHANNEL_1);
-    HAL_TIM_PWM_Start(&htim9,  TIM_CHANNEL_2);
+    HAL_TIM_PWM_Start(&htim1,  TIM_CHANNEL_4);
+    HAL_TIM_PWM_Start(&htim1,  TIM_CHANNEL_3);
     HAL_TIM_PWM_Start(&htim10, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim11, TIM_CHANNEL_1);
 
@@ -37,8 +39,8 @@ void motor_set(MOTOR_ID motor, float duty)
             __HAL_TIM_SET_COMPARE(&htim10, TIM_CHANNEL_1, 0);
             __HAL_TIM_SET_COMPARE(&htim11, TIM_CHANNEL_1, 0);
         } else {
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, 0);
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, 0);
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, 0);
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, 0);
         }
         return;
     }
@@ -46,7 +48,7 @@ void motor_set(MOTOR_ID motor, float duty)
 #if MOTOR_PWM_SLOW_DECAY
     /* AT8236手册第5页：11为刹车续流，10/01为驱动。
      * 正方向端恒高，另一端输出(1-D)占空比，实际驱动时间仍为D。
-     * A: 正方向PB8=IN2，PB9=IN1；B: 正方向PE5=IN1，PE6=IN2。
+     * A: 正方向PB8=IN2，PB9=IN1；逻辑B(MOTOR D): 正方向PE14=IN1，PE13=IN2。
      * 不能把D直接写给另一端，否则用户占空比会反转。 */
     float brake = MOTOR_DUTY_MAX - fabsf(duty);
     if (motor == MOTORA) {
@@ -59,11 +61,11 @@ void motor_set(MOTOR_ID motor, float duty)
         }
     } else {
         if (duty > 0.0f) {
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, MOTOR_DUTY_MAX));
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, brake));
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, Motor_Compare(&htim1, MOTOR_DUTY_MAX));
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, Motor_Compare(&htim1, brake));
         } else {
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, MOTOR_DUTY_MAX));
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, brake));
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, Motor_Compare(&htim1, MOTOR_DUTY_MAX));
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, Motor_Compare(&htim1, brake));
         }
     }
 #else
@@ -77,11 +79,11 @@ void motor_set(MOTOR_ID motor, float duty)
         }
     } else {  // MOTORB
         if (duty >= 0) {
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, 0);
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, Motor_Compare(&htim9, duty));
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, 0);
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, Motor_Compare(&htim1, duty));
         } else {
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_1, 0);
-            __HAL_TIM_SET_COMPARE(&htim9, TIM_CHANNEL_2, Motor_Compare(&htim9, -duty));
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, 0);
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, Motor_Compare(&htim1, -duty));
         }
     }
 #endif

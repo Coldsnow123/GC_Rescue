@@ -1,15 +1,16 @@
 # C30D 智能救援底盘调试工程
 
-工程位于 `D:\桌面\gongchuang\tiaoshi\demo`，基于平衡车仓库提交 `8013643`、分支 `speed-only-c03d`。保留 TIM2/TIM3 编码器、TIM4 每 5 ms 速度 PI、TIM9/10/11 电机驱动；ICM20948 与惯导接口用于数据观察。当前是底盘调试工程，自主救援任务、视觉、避障与一键比赛启动尚未实现。
+工程位于 `D:\桌面\gongchuang\tiaoshi\demo`，基于平衡车仓库提交 `8013643`、分支 `speed-only-c03d`。当前使用 TIM2/TIM5 编码器、TIM4 每 5 ms 速度 PI、TIM1/10/11 电机驱动；逻辑 A 轮接 MOTORA，逻辑 B 轮接 MOTORD；ICM20948 与惯导接口用于数据观察。当前是底盘调试工程，自主救援任务、视觉、避障与一键比赛启动尚未实现。
 
 当前电机已换为MG370霍尔13PPR、32:1，轮径65mm；细节和PI调试步骤见下方说明。
 
 ## 从这里开始
 
+- [m/s与ROS速度换算、独立距离环、任务协议和调用示例](position_control.md)
 - [AT8236驱动异常实测：反馈方向、快慢衰减、修复结果](at8236_motor_debug.md)
 - [MG370电机适配与简化速度环阅读指南](mg370_motor_control.md)
 - [图形化上位机：安装、连接、控制、曲线和CSV](host_gui.md)
-- [VOFA+调试指令手册：当前8条指令、固定查询/STOP按钮、动态控制边界与排错](vofa_debug_commands.md)
+- [VOFA+调试指令手册：基础8条指令、固定查询/STOP按钮、动态控制边界与排错](vofa_debug_commands.md)
 - [交互式协议讲解：组帧、接收、定向 ACK 和超时](protocol_demo.html)
 - [二进制v2下行 / JustFloat上行、通道表和Python示例](protocol.md)
 - [CubeCMake 构建和构建分析器修复](build_environment.md)
@@ -73,3 +74,5 @@ Ubuntu 22.04 使用 `python3`、`tools/c03d_host.py` 和 `/dev/ttyUSB0` 等实�
 修改前快照：`35aa39f`；标签`backup/justfloat-v1-20260923`；开发分支`feat/compact-downlink-v2`。GitGraph报错并非仓库未初始化，而是当前HOME指向Cadence目录，未读取原用户配置。已沿用C:\Users\15K\.gitconfig中的原身份，并通过用户变量GIT_CONFIG_GLOBAL显式指向它；未改Cadence的HOME。当前仓库也写入同一local身份，VS Code重启前仍能提交。其他新终端/工程须重启VS Code以继承变量。
 
 GitHub现有账户登录已验证；远程仓库和推送以本轮最终交付记录为准，不在项目内保存认证凭据。
+
+MOTOR B → D 接口迁移、引脚和 PWM 电平说明：[motor_d_migration.md](motor_d_migration.md)。

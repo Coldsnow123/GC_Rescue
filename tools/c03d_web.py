@@ -125,8 +125,11 @@ class Studio:
                 except OSError:
                     pass  # 只读目录不影响本次连接；不会保存会话或使能状态。
             elif action in ('start', 'apply'):
+                maximum = float(args.get('max_rpm', 60.0))
                 args = dict(command=int(args['command']), a=float(args['a']), b=float(args['b']),
                             period=float(args['period']), duration=float(args['duration']))
+                if args['command'] == 9:
+                    args['max_rpm'] = maximum
             elif action == 'pi':
                 args = dict(kp=float(args['kp']), ki=float(args['ki']))
             elif action == 'record':

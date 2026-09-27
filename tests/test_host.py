@@ -77,6 +77,18 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):h.build_command(cmd,1)
         self.assertEqual(h.decode_command(h.build_command(h.SET_PWM,1,0.125,1000,session=1,deadline=0))[2][-8:],struct.pack('<ff',.125,1000))
 
+    def test_speed_without_business_cap_and_float32_range(self):
+        for a,b in ((101,-101),(260,-300),(1200,-2000),(h.FLOAT32_MAX,-h.FLOAT32_MAX)):
+            frame=h.build_command(h.SET_SPEED,3,a,b,session=12,deadline=200)
+            self.assertEqual(struct.unpack('<IIff',h.decode_command(frame)[2]),(12,200,a,b))
+        for a in (float('nan'),float('inf'),-float('inf'),1e100,-1e100,h.FLOAT32_MAX*1.0001):
+            with self.assertRaises(ValueError):
+                h.build_command(h.SET_SPEED,3,a,0,session=12,deadline=200)
+        serial=FakeSerial();client=h.C30DClient(serial);client.arm();client.send_speed(260,-300)
+        self.assertEqual(struct.unpack('<IIff',h.decode_command(serial.writes[-1])[2])[-2:],(260,-300))
+        client.send_pwm(900,90)
+        self.assertEqual(struct.unpack('<IIff',h.decode_command(serial.writes[-1])[2])[-2:],(900,90))
+
     def test_original_uplink_layout_and_fragmentation(self):
         rng=random.Random(3030);decoder=h.StreamDecoder()
         stream=b''.join(b'noise'+telemetry(sample=i) for i in range(300));frames=[]

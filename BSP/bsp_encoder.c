@@ -35,27 +35,27 @@ void encoder_init(void)
     ready = 0U;
     /* HAL启动忙通道会返回错误；重初始化先停计数器再清零。 */
     HAL_TIM_Encoder_Stop(&htim2, TIM_CHANNEL_ALL);
-    HAL_TIM_Encoder_Stop(&htim3, TIM_CHANNEL_ALL);
+    HAL_TIM_Encoder_Stop(&htim5, TIM_CHANNEL_ALL);
     memset(&state_a, 0, sizeof(state_a));
     memset(&state_b, 0, sizeof(state_b));
     enc_a.count = enc_b.count = 0;
     enc_a.speed_rpm = enc_b.speed_rpm = 0.0f;
     state_a.counts_per_turn = CountsPerTurn(&htim2);
-    state_b.counts_per_turn = CountsPerTurn(&htim3);
+    state_b.counts_per_turn = CountsPerTurn(&htim5);
     __HAL_TIM_SET_COUNTER(&htim2, 0U);
-    __HAL_TIM_SET_COUNTER(&htim3, 0U);
+    __HAL_TIM_SET_COUNTER(&htim5, 0U);
     if (state_a.counts_per_turn == 0U || state_b.counts_per_turn == 0U ||
         (__HAL_TIM_GET_AUTORELOAD(&htim2) & 0xFFFFU) != 0xFFFFU ||
-        (__HAL_TIM_GET_AUTORELOAD(&htim3) & 0xFFFFU) != 0xFFFFU) {
+        (__HAL_TIM_GET_AUTORELOAD(&htim5) & 0xFFFFU) != 0xFFFFU) {
         if (mask == 0U) { __enable_irq(); }
         return;
     }
     HAL_StatusTypeDef a = HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL);
-    HAL_StatusTypeDef b = HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL);
+    HAL_StatusTypeDef b = HAL_TIM_Encoder_Start(&htim5, TIM_CHANNEL_ALL);
     ready = (a == HAL_OK && b == HAL_OK);
     if (!ready) {
         HAL_TIM_Encoder_Stop(&htim2, TIM_CHANNEL_ALL);
-        HAL_TIM_Encoder_Stop(&htim3, TIM_CHANNEL_ALL);
+        HAL_TIM_Encoder_Stop(&htim5, TIM_CHANNEL_ALL);
     }
     if (mask == 0U) { __enable_irq(); }
 }
@@ -63,7 +63,7 @@ void encoder_init(void)
 static void UpdateWheel(EncoderState *state, volatile Encoder_data *wheel,
                         uint16_t counter, int direction)
 {
-    /* 模65536差分适用于TIM2低16位和TIM3；每5ms位移须小于32768计数。 */
+    /* 模65536差分适用于TIM2/TIM5的低16位；每5ms位移须小于32768计数。 */
     uint16_t difference = (uint16_t)(counter - state->previous_count);
     int32_t delta = difference < 32768U ? (int32_t)difference : (int32_t)difference - 65536;
     state->previous_count = counter;
@@ -84,7 +84,7 @@ void Encoder_update(void)
 {
     if (!ready) { return; }
     UpdateWheel(&state_a, &enc_a, (uint16_t)__HAL_TIM_GET_COUNTER(&htim2), ENCODER_A_DIRECTION);
-    UpdateWheel(&state_b, &enc_b, (uint16_t)__HAL_TIM_GET_COUNTER(&htim3), ENCODER_B_DIRECTION);
+    UpdateWheel(&state_b, &enc_b, (uint16_t)__HAL_TIM_GET_COUNTER(&htim5), ENCODER_B_DIRECTION);
 }
 uint8_t Encoder_IsReady(void) { return ready; }
 uint32_t Encoder_GetCountsPerTurn(uint8_t wheel)

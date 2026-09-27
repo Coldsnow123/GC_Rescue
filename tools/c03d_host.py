@@ -10,6 +10,7 @@ import secrets
 import struct
 import sys
 import time
+from c03d_kinematics import rpm_to_mps, mps_to_rpm, twist_to_wheel_mps
 
 TAIL = bytes.fromhex("00 00 80 7F")
 MAGIC, VERSION = 3030.0, 1.0
@@ -19,8 +20,9 @@ MAX_PAYLOAD = 64
 DEFAULT_TTL_MS = 250
 MAX_TTL_MS = 400
 OPEN_SESSION = 8
+SET_DISTANCE = 9
 UINT32_MASK = 0xffffffff
-MAX_TARGET_RPM = 100.0  # 与 protocol.h 的软件调试限幅同步，不是电机规格。
+FLOAT32_MAX = float.fromhex("0x1.fffffep+127")  # 协议数值格式上限，不是电机转速限幅。
 MAX_PWM = 1000.0  # float千分比：500.5=50.05%，1000=100%；板端按实际ARR换算。
 HELLO, SET_SPEED, STOP, RUN, GET_STATUS, SET_PI, SET_PWM = range(1, 8)
 COMMANDS = {"hello": HELLO, "speed": SET_SPEED, "stop": STOP,
@@ -58,24 +60,33 @@ def decode_frame(frame, channels):
     return values
 
 
-def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None):
-    if command not in COMMANDS.values() or int(command) != command:
+def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None, task_id=None, max_rpm=None):
+    if command not in (*COMMANDS.values(), SET_DISTANCE) or int(command) != command:
         raise ValueError("unknown command")
     if type(sequence) is not int or not 0 <= sequence <= 65535:
         raise ValueError("sequence must be an integer in 0..65535")
     a, b = float(a), float(b)
     if not (math.isfinite(a) and math.isfinite(b)):
         raise ValueError("arguments must be finite")
-    if command == SET_SPEED and max(abs(a), abs(b)) > MAX_TARGET_RPM:
-        raise ValueError("speed exceeds software limit +/-100 rpm")
+    if max(abs(a), abs(b)) > FLOAT32_MAX:
+        raise ValueError("arguments exceed finite float32 range")
     if command == SET_PI and not (0 <= a <= 100 and 0 <= b <= 100):
         raise ValueError("PI gains must be in 0..100")
     if command == SET_PWM and not (0 <= a <= MAX_PWM and 0 <= b <= MAX_PWM):
         raise ValueError("PWM must be finite float values in 0..1000")
-    if command not in (SET_SPEED, SET_PI, SET_PWM) and (a != 0 or b != 0):
+    if command not in (SET_SPEED, SET_PI, SET_PWM, SET_DISTANCE) and (a != 0 or b != 0):
         raise ValueError("reserved arguments must be zero")
+    if command == SET_DISTANCE:
+        if type(task_id) is not int or not 1 <= task_id <= UINT32_MASK:
+            raise ValueError("distance task_id must be nonzero uint32, increasing per session")
+        if max_rpm is None or not math.isfinite(max_rpm) or not 0 < max_rpm <= 300:
+            raise ValueError("distance max_rpm must be in (0,300]")
+        if max(abs(a), abs(b)) > 20:
+            raise ValueError("relative wheel distances must be in [-20,20] metres")
+    elif task_id is not None or max_rpm is not None:
+        raise ValueError("distance arguments only apply to SET_DISTANCE")
     payload = b""
-    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI):
+    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE):
         if type(session) is not int or not 1 <= session <= UINT32_MASK:
             raise ValueError("this command requires a nonzero uint32 session")
         if type(deadline) is not int or not 0 <= deadline <= UINT32_MASK:
@@ -83,6 +94,8 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
         payload = struct.pack("<II", session, deadline)
         if command in (SET_SPEED, SET_PI, SET_PWM):
             payload += struct.pack("<ff", a, b)
+        elif command == SET_DISTANCE:
+            payload += struct.pack("<Ifff", task_id, a, b, max_rpm)
     body = struct.pack("<BBBBH", DOWNLINK_VERSION, command, len(payload), 0, sequence) + payload
     return b"\xa5\x5a" + body + struct.pack("<H", binascii.crc_hqx(body, 0xffff))
 
@@ -140,7 +153,7 @@ def valid_telemetry(v):
             and v[20] in (0.0, 1.0) and _integer(v[21], -1, 65535)
             and _integer(v[22], 0, 255) and _integer(v[23], -1, 7)
             and v[27] in (0.0, 1.0) and _integer(v[30], 0, 65535)
-            and _integer(v[31], 0, 7))
+            and _integer(v[31], 0, 31))
 
 
 class StreamDecoder:
@@ -186,7 +199,20 @@ class Telemetry:
 
     @property
     def control_mode(self):
-        return "pwm" if int(self.values[31]) & 4 else "speed"
+        flags = int(self.values[31])
+        return "position" if flags & 8 else "pwm" if flags & 4 else "speed"
+
+    @property
+    def position_done(self):
+        return self.control_mode == "position" and bool(int(self.values[31]) & 16)
+
+    @property
+    def speed_mps(self):
+        return tuple(rpm_to_mps(v) for v in self.values[:2])
+
+    @property
+    def target_mps(self):
+        return tuple(rpm_to_mps(v) for v in self.values[2:4])
 
     def as_dict(self):
         return dict(zip(CHANNEL_NAMES, self.values))
@@ -290,16 +316,17 @@ class C30DClient:
             time.sleep(0.001)
         raise TimeoutError("ACK timed out; command may have arrived; no automatic retry/RUN")
 
-    def request(self, command, a=0.0, b=0.0):
+    def request(self, command, a=0.0, b=0.0, *, task_id=None, max_rpm=None):
         if command == OPEN_SESSION:
             return self.open_session()
-        if command in (RUN, SET_SPEED, SET_PWM, SET_PI) and self.session is None:
+        if command in (RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE) and self.session is None:
             raise RuntimeError("no session; call open_session/arm explicitly")
         if command != STOP:
             self._wait_telemetry()
         seq = self._next_sequence()
-        deadline = self._deadline() if command in (RUN, SET_SPEED, SET_PWM, SET_PI) else None
-        frame = build_command(command, seq, a, b, session=self.session, deadline=deadline)
+        deadline = self._deadline() if command in (RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE) else None
+        frame = build_command(command, seq, a, b, session=self.session, deadline=deadline,
+                              task_id=task_id, max_rpm=max_rpm)
         self._write(frame)
         if command == STOP:
             self.session = None
@@ -334,15 +361,16 @@ class C30DClient:
     def set_pwm(self, a, b):
         return self.request(SET_PWM, a, b)
 
-    def send_target(self, command, a, b):
-        if command not in (SET_SPEED, SET_PWM):
-            raise ValueError("stream only supports speed/PWM")
+    def send_target(self, command, a, b, *, task_id=None, max_rpm=None):
+        if command not in (SET_SPEED, SET_PWM, SET_DISTANCE):
+            raise ValueError("stream only supports speed/PWM/distance")
         self.poll()
         deadline = self._deadline()
         if self.session is None or not self.armed or self._reset_seen:
             raise RuntimeError(self._control_fault or "not armed/reconnected; explicit arm required")
         seq = self._next_sequence()
-        self._write(build_command(command, seq, a, b, session=self.session, deadline=deadline))
+        self._write(build_command(command, seq, a, b, session=self.session, deadline=deadline,
+                                  task_id=task_id, max_rpm=max_rpm))
         return seq
 
     def send_speed(self, a, b):
@@ -350,6 +378,28 @@ class C30DClient:
 
     def send_pwm(self, a, b):
         return self.send_target(SET_PWM, a, b)
+
+    def set_speed_mps(self, a_mps, b_mps):
+        """双轮切向速度m/s→rpm；不自动使能，等待本条ACK。"""
+        return self.set_speed(mps_to_rpm(a_mps), mps_to_rpm(b_mps))
+
+    def send_speed_mps(self, a_mps, b_mps):
+        """ROS定时器中周期调用；仍发送兼容原固件的rpm速度命令。"""
+        return self.send_speed(mps_to_rpm(a_mps), mps_to_rpm(b_mps))
+
+    def send_twist(self, linear_mps, angular_rad_s, *, track_width_m, a_is_left):
+        if type(a_is_left) is not bool:
+            raise ValueError("a_is_left must explicitly identify the left wheel")
+        left, right = twist_to_wheel_mps(linear_mps, angular_rad_s, track_width_m)
+        return self.send_speed_mps(left, right) if a_is_left else self.send_speed_mps(right, left)
+
+    def set_distance(self, task_id, a_m, b_m, max_rpm=60.0):
+        """新相对任务，等待接受ACK；之后必须周期send_distance同ID/参数续期。"""
+        return self.request(SET_DISTANCE, a_m, b_m, task_id=task_id, max_rpm=max_rpm)
+
+    def send_distance(self, task_id, a_m, b_m, max_rpm=60.0):
+        """同ID重发只续期，不重置原点；换目标须使用更大的ID。"""
+        return self.send_target(SET_DISTANCE, a_m, b_m, task_id=task_id, max_rpm=max_rpm)
 
     def stop(self):
         return self.request(STOP)

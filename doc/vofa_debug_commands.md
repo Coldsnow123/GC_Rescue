@@ -75,3 +75,7 @@ ch20=使能，ch31 bit1=超时锁止、bit2=PWM模式。ch0/1实际轮速；ch2/
 - 客户端报告uptime过粗：当前上行float时间分辨率已不足，拒发是预期保护。
 
 软件测试不等于VOFA实物联调；本轮没有生成VOFA配置文件或连接硬件。
+
+
+## 2026-09-27 位置任务扩展
+新增命令9 SET_DISTANCE（34字节，含task_id、两轮相对距离和max_rpm），需要会话/序号/有效期动态生成，不使用固定循环Hex按钮。上行仍为32通道，flags新增bit3位置模式、bit4到位；细节见[position_control.md](position_control.md)。此前8条基础指令保持，速度目标已取消±100rpm业务限制。

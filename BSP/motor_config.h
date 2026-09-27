@@ -27,7 +27,7 @@
 /* 低速调试起点，未经带载整定；Ki为每个5ms周期的离散积分系数。 */
 #define MOTOR_DEFAULT_KP          2.0f
 #define MOTOR_DEFAULT_KI          0.05f
-#define MOTOR_SPEED_LIMIT_RPM     100.0f
+/* 速度目标无业务幅度限制；输出仍受PWM物理范围限制。 */
 #define MOTOR_SPEED_PWM_LIMIT     999.0f
 #define MOTOR_COMMAND_TIMEOUT_MS 500U
 #define MOTOR_DEADLINE_MAX_MS     400U

@@ -106,6 +106,7 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
     case PROTO_CMD_HELLO:case PROTO_CMD_GET_STATUS:case PROTO_CMD_STOP:size=0U;break;
     case PROTO_CMD_OPEN_SESSION:case PROTO_CMD_RUN:size=8U;break;
     case PROTO_CMD_SET_SPEED:case PROTO_CMD_SET_PI:case PROTO_CMD_SET_PWM:size=16U;break;
+    case PROTO_CMD_SET_DISTANCE:size=24U;break;
     default:return PROTO_STATUS_BAD_COMMAND;
     }
     if(f->length!=size || f->flags!=0U) {return PROTO_STATUS_BAD_ARGUMENT;}
@@ -152,13 +153,22 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
         if(!SpeedPI_TryEnableUntil(deadline)) {return PROTO_STATUS_EXPIRED;}
         was_armed=1U;break;
     case PROTO_CMD_SET_SPEED:
-        if(fabsf(a)>PROTOCOL_MAX_TARGET_RPM || fabsf(b)>PROTOCOL_MAX_TARGET_RPM) {return PROTO_STATUS_BAD_ARGUMENT;}
         if(!SpeedPI_TrySetTargetUntil(a,b,deadline)) {return PROTO_STATUS_NOT_ARMED;}
         break;
     case PROTO_CMD_SET_PWM:
         if(a<0.0f||a>MOTOR_DUTY_MAX||b<0.0f||b>MOTOR_DUTY_MAX) {return PROTO_STATUS_BAD_ARGUMENT;}
         if(!SpeedPI_TrySetPwmUntil(a,b,deadline)) {return PROTO_STATUS_NOT_ARMED;}
         break;
+    case PROTO_CMD_SET_DISTANCE: {
+        uint32_t task_id=Compact_ReadU32(f->payload+8U);
+        float da=Compact_ReadFloat(f->payload+12U),db=Compact_ReadFloat(f->payload+16U);
+        float max_rpm=Compact_ReadFloat(f->payload+20U);
+        uint8_t result=SpeedPI_TrySetDistanceUntil(task_id,da,db,max_rpm,deadline);
+        if(result==DISTANCE_BAD_ARGUMENT) {return PROTO_STATUS_BAD_ARGUMENT;}
+        if(result==DISTANCE_STALE) {return PROTO_STATUS_STALE;}
+        if(result!=DISTANCE_ACCEPTED) {return PROTO_STATUS_NOT_ARMED;}
+        break;
+    }
     case PROTO_CMD_SET_PI:
         if(a<0.0f||a>100.0f||b<0.0f||b>100.0f) {return PROTO_STATUS_BAD_ARGUMENT;}
         SpeedPI_SetGains(a,b);break;
@@ -187,6 +197,8 @@ static void SendSnapshot(uint8_t port,uint16_t sequence)
     uint8_t i;
     uint32_t flags=SpeedPI_HasTimedOut() ? 2U : 0U;
     if (SpeedPI_IsPwmMode()) { flags|=4U; }
+    if (SpeedPI_IsPositionMode()) { flags|=8U; }
+    if (SpeedPI_PositionDone()) { flags|=16U; }
     uint16_t size;
     if (s->tx_busy) { ++s->tx_skipped; return; }
     ch[0]=enc_a.speed_rpm; ch[1]=enc_b.speed_rpm;

@@ -29,6 +29,13 @@ float SpeedPI_Update(SpeedPI *pi, float target_rpm, float measured_rpm)
     float integral_change = pi->ki * error;
     float output = pi->output + proportional_change + integral_change;
 
+    /* 取消目标限幅后，有限float32输入仍可能发生运算溢出。
+     * 返回非有限故障标记，由控制层同时锁止两轮。 */
+    if (!isfinite(error) || !isfinite(output)) {
+        SpeedPI_Reset(pi);
+        return NAN;
+    }
+
     /* 只保存限幅后的输出，避免在饱和之外继续累积。 */
     if (output > pi->output_limit) { output = pi->output_limit; }
     if (output < -pi->output_limit) { output = -pi->output_limit; }

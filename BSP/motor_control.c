@@ -1,10 +1,14 @@
 /* 本文件负责控制状态与保护；PI公式请看speed_pi.c。对外API沿用原工程命名。 */
 #include "speed_pi.h"
+#include "position_loop.h"
 #include <math.h>
 
-typedef enum { CONTROL_SPEED, CONTROL_PWM } ControlMode;
+typedef enum { CONTROL_SPEED, CONTROL_PWM, CONTROL_POSITION } ControlMode;
 typedef enum { LOCAL_WATCHDOG, BOARD_DEADLINE } DeadlineMode;
 static SpeedPI pi_a, pi_b;
+static PositionLoop position_a, position_b;
+static uint32_t last_position_task, position_started;
+static volatile uint8_t position_done;
 static volatile uint8_t enabled, timed_out;
 static volatile ControlMode mode;
 static volatile float target_a, target_b;
@@ -35,6 +39,8 @@ static void ClearTargets(void)
 {
     target_a = target_b = 0.0f;
     mode = CONTROL_SPEED;
+    position_a = (PositionLoop){0}; position_b = (PositionLoop){0};
+    position_done = 0U;
     SpeedPI_Reset(&pi_a);
     SpeedPI_Reset(&pi_b);
 }
@@ -49,6 +55,7 @@ static void StopLocked(uint8_t timeout)
 static void EnableLocked(uint32_t now, uint32_t deadline)
 {
     StopLocked(0U);
+    last_position_task = 0U;
     last_command_tick = now;
     target_deadline_tick = deadline;
     enabled = 1U;
@@ -58,6 +65,7 @@ void SpeedPI_ControlInit(void)
     SpeedPI_Init(&pi_a, MOTOR_DEFAULT_KP, MOTOR_DEFAULT_KI, MOTOR_SPEED_PWM_LIMIT);
     SpeedPI_Init(&pi_b, MOTOR_DEFAULT_KP, MOTOR_DEFAULT_KI, MOTOR_SPEED_PWM_LIMIT);
     StopLocked(0U);
+    last_position_task = 0U;
     last_command_tick = HAL_GetTick();
     target_deadline_tick = last_command_tick;
 }
@@ -90,6 +98,8 @@ void SpeedPI_DisarmTimeout(void)
 uint8_t SpeedPI_CommandExpired(void) { return ExpiredAt(HAL_GetTick()); }
 uint8_t SpeedPI_IsEnabled(void) { return enabled; }
 uint8_t SpeedPI_HasTimedOut(void) { return timed_out; }
+uint8_t SpeedPI_IsPositionMode(void) { return mode == CONTROL_POSITION; }
+uint8_t SpeedPI_PositionDone(void) { return mode == CONTROL_POSITION && position_done; }
 uint8_t SpeedPI_IsPwmMode(void) { return mode == CONTROL_PWM; }
 
 static uint8_t ValidTarget(float a, float b, ControlMode requested_mode)
@@ -98,7 +108,7 @@ static uint8_t ValidTarget(float a, float b, ControlMode requested_mode)
     if (requested_mode == CONTROL_PWM) {
         return a >= 0.0f && a <= MOTOR_DUTY_MAX && b >= 0.0f && b <= MOTOR_DUTY_MAX;
     }
-    return fabsf(a) <= MOTOR_SPEED_LIMIT_RPM && fabsf(b) <= MOTOR_SPEED_LIMIT_RPM;
+    return 1U; /* 已通过有限数校验；不再限制速度目标幅度。 */
 }
 static uint8_t SetTarget(float a, float b, ControlMode requested_mode,
                          DeadlineMode deadline_mode, uint32_t deadline)
@@ -139,12 +149,39 @@ uint8_t SpeedPI_TrySetPwmUntil(float a, float b, uint32_t deadline)
 {
     return SetTarget(a, b, CONTROL_PWM, BOARD_DEADLINE, deadline);
 }
+/* 同任务只续期，原点只在新ID首次接受时采样；切换模式后旧ID不得重启。 */
+uint8_t SpeedPI_TrySetDistanceUntil(uint32_t task_id, float a_m, float b_m,
+                                   float max_rpm, uint32_t deadline)
+{
+    if (!task_id || !PositionLoop_ValidRequest(a_m, b_m, max_rpm)) { return DISTANCE_BAD_ARGUMENT; }
+    uint32_t mask = Lock(), now = HAL_GetTick();
+    if (ExpiredAt(now)) { StopLocked(1U); }
+    if (!enabled || !Encoder_IsReady() || !ValidDeadline(deadline, now)) {
+        Unlock(mask); return DISTANCE_NOT_ARMED;
+    }
+    if (task_id <= last_position_task) {
+        if (task_id != last_position_task || mode != CONTROL_POSITION ||
+            a_m != position_a.distance_m || b_m != position_b.distance_m ||
+            max_rpm != position_a.max_rpm) { Unlock(mask); return DISTANCE_STALE; }
+    } else {
+        PositionLoop next_a, next_b;
+        if (!PositionLoop_Begin(&next_a, enc_a.count, Encoder_GetCountsPerTurn(0), a_m, max_rpm) ||
+            !PositionLoop_Begin(&next_b, enc_b.count, Encoder_GetCountsPerTurn(1), b_m, max_rpm)) {
+            Unlock(mask); return DISTANCE_BAD_ARGUMENT;
+        }
+        ClearTargets(); motor_stop();
+        position_a = next_a; position_b = next_b;
+        mode = CONTROL_POSITION; last_position_task = task_id; position_started = now;
+    }
+    last_command_tick = now; target_deadline_tick = deadline;
+    Unlock(mask); return DISTANCE_ACCEPTED;
+}
 void SpeedPI_SetTarget(float a, float b) { (void)SpeedPI_TrySetTarget(a, b); }
 void SpeedPI_GetTarget(float *a, float *b)
 {
     uint32_t mask = Lock();
-    if (a) { *a = mode == CONTROL_SPEED ? target_a : 0.0f; }
-    if (b) { *b = mode == CONTROL_SPEED ? target_b : 0.0f; }
+    if (a) { *a = mode != CONTROL_PWM ? target_a : 0.0f; }
+    if (b) { *b = mode != CONTROL_PWM ? target_b : 0.0f; }
     Unlock(mask);
 }
 void SpeedPI_SetGains(float kp, float ki)
@@ -175,6 +212,15 @@ void SpeedPI_ControlTick(void)
     }
     if (!enabled) { motor_stop(); return; }
 
+    if (mode == CONTROL_POSITION) {
+        if (!position_done && (uint32_t)(HAL_GetTick() - position_started) >= POSITION_TIMEOUT_MS) {
+            StopLocked(1U); return;
+        }
+        target_a = PositionLoop_Update(&position_a, enc_a.count, enc_a.speed_rpm);
+        target_b = PositionLoop_Update(&position_b, enc_b.count, enc_b.speed_rpm);
+        if (!isfinite(target_a) || !isfinite(target_b)) { StopLocked(1U); return; }
+        position_done = position_a.done && position_b.done;
+    }
     float duty_a, duty_b;
     if (mode == CONTROL_PWM) {
         duty_a = target_a;
@@ -182,6 +228,11 @@ void SpeedPI_ControlTick(void)
     } else {
         duty_a = WheelOutput(&pi_a, target_a, enc_a.speed_rpm);
         duty_b = WheelOutput(&pi_b, target_b, enc_b.speed_rpm);
+    }
+    /* 极端有限目标也可能令PI中间运算溢出；整车锁止，禁止自动恢复。 */
+    if (!isfinite(duty_a) || !isfinite(duty_b)) {
+        StopLocked(1U);
+        return;
     }
     motor_set(MOTORA, duty_a);
     motor_set(MOTORB, duty_b);

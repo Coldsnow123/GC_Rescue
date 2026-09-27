@@ -16,6 +16,7 @@ static uint8_t wire[2][132];
 static unsigned sent[2];
 uint32_t HAL_GetTick(void) { return tick; }
 void Encoder_update(void) {}
+uint32_t Encoder_GetCountsPerTurn(uint8_t wheel) { return wheel < 2 ? 832U : 0U; }
 uint8_t Encoder_IsReady(void) { return 1U; }
 void motor_stop(void) { duty[0]=duty[1]=0; }
 void motor_set(MOTOR_ID id,float value) { duty[id]=value; }
@@ -51,6 +52,13 @@ static void command(unsigned port,unsigned cmd,unsigned seq,uint32_t sid,uint32_
     uint8_t bytes[74];uint16_t n=packet(bytes,cmd,seq,sid,deadline,a,b);
     assert(n>=10); Protocol_RxDma((uint8_t)port,bytes,9);Protocol_Process();
     Protocol_RxDma((uint8_t)port,bytes+9,(uint16_t)(n-9));Protocol_Process();++checks;
+}
+static void distance(unsigned seq,uint32_t task,float a,float b,float maximum) {
+    Compact_Frame f={0};uint8_t bytes[74];f.command=9;f.sequence=(uint16_t)seq;f.length=24;
+    Compact_WriteU32(f.payload,995);Compact_WriteU32(f.payload+4,tick+200);Compact_WriteU32(f.payload+8,task);
+    Compact_WriteFloat(f.payload+12,a);Compact_WriteFloat(f.payload+16,b);Compact_WriteFloat(f.payload+20,maximum);
+    uint16_t n=Compact_Encode(&f,bytes);assert(n==34);
+    Protocol_RxDma(1,bytes,7);Protocol_Process();Protocol_RxDma(1,bytes+7,n-7);Protocol_Process();++checks;
 }
 static void reset(uint32_t now) {
     tick=now;memset(&imu,0,sizeof imu);memset(sent,0,sizeof sent);
@@ -199,6 +207,31 @@ int main(int argc,char **argv) {
     command(1,8,1,999,11400,0,0);ack(1,1,8,7);
     command(0,8,1,100,11400,0,0);ack(0,1,8,4);
     tick=11400;command(1,8,1,999,11700,0,0);ack(1,1,8,0);
+    /* 速度不再限制±100；协议/目标/遥测均保留原始rpm。 */
+    reset(12000);arm(1,991,1);
+    command(1,2,3,991,12200,260,-300);ack(1,3,2,0);
+    SpeedPI_GetTarget(&a,&b);assert(a==260&&b==-300);
+    SpeedPI_ControlTick();assert(duty[0]>0&&duty[1]<0);
+    snapshot();assert(JustFloat_Decode(wire[1],132,v,32));assert(v[2]==260&&v[3]==-300);
+    command(1,2,4,991,12200,NAN,0);ack(1,4,2,3);
+    command(1,2,4,991,12200,INFINITY,0);ack(1,4,2,3);
+    command(1,7,4,991,12200,900,90);ack(1,4,7,0);
+    SpeedPI_ControlTick();assert(duty[0]==900&&duty[1]==90);
+    command(1,3,5,0,0,0,0);assert(!SpeedPI_IsEnabled());
+    reset(13000);enc_a.count=enc_b.count=0;arm(1,995,1);
+    distance(3,1,.1f,-.1f,60);ack(1,3,9,0);SpeedPI_ControlTick();assert(duty[0]>0&&duty[1]<0);
+    enc_a.count=407;enc_b.count=-407;distance(4,1,.1f,-.1f,60);ack(1,4,9,0);
+    for(i=0;i<20;i++){tick+=5;SpeedPI_ControlTick();}
+    snapshot();assert(JustFloat_Decode(wire[1],132,v,32));assert((unsigned)v[31]==24&&v[2]==0&&v[3]==0);
+    distance(5,1,.1f,-.1f,60);ack(1,5,9,0);assert(SpeedPI_PositionDone());
+    distance(6,1,.2f,-.1f,60);ack(1,6,9,6);
+    distance(6,2,NAN,0,60);ack(1,6,9,3);
+    distance(6,2,1,0,301);ack(1,6,9,3);
+    command(1,2,6,995,tick+200,20,20);ack(1,6,2,0);
+    distance(7,1,.1f,-.1f,60);ack(1,7,9,6);
+    distance(7,2,.1f,-.1f,60);ack(1,7,9,0);
+    command(0,3,1,0,0,0,0);assert(!SpeedPI_IsPositionMode()&&!SpeedPI_IsEnabled());
+    distance(8,2,.1f,-.1f,60);ack(1,8,9,4);
     /* Python生成的文件可经真实C解析与业务回放。 */
     if(argc>1) {
         FILE *fp=fopen(argv[1],"rb");int c;assert(fp);reset(10000);

@@ -130,5 +130,72 @@ class EngineTests(unittest.TestCase):
             self.engine._action('start',dict(command=h.SET_PWM,a=-1,b=0,period=.02,duration=5))
         self.assertEqual(len(self.engine.serial.writes),0)
 
+    def start_position(self,a=.5,b=-.5,maximum=60):
+        self.engine.heartbeat()
+        self.engine._action('start',dict(command=h.SET_DISTANCE,a=a,b=b,max_rpm=maximum,period=.02,duration=5))
+
+    def test_position_refresh_keeps_origin_and_task(self):
+        self.start_position();self.pump(.2)
+        frames=[h.decode_command(f) for f in self.engine.serial.writes if h.decode_command(f)[0]==9]
+        self.assertGreater(len(frames),3)
+        self.assertEqual(len({f[2][8:] for f in frames}),1)
+        self.assertGreater(len({f[1] for f in frames}),3)
+        self.assertGreater(self.engine.serial.travel[0],0)
+        self.assertLess(self.engine.serial.travel[1],0)
+        self.assertEqual(self.engine.position_task['status'],'运行中')
+        with self.assertRaisesRegex(ValueError,'先停车'):
+            self.engine._action('apply',dict(command=9,a=1,b=1,max_rpm=60,period=.02,duration=5))
+        self.engine.emergency_stop();self.pump(.06)
+        self.assertEqual(self.engine.position_task['status'],'已中止')
+        previous=self.engine.position_task['task_id']
+        self.start_position()
+        self.assertGreater(self.engine.position_task['task_id'],previous)
+
+    def test_position_done_stops_and_does_not_restart(self):
+        self.start_position(.015,0);self.pump(2)
+        self.assertIsNone(self.engine.motion)
+        self.assertEqual(self.engine.position_task['status'],'已到位')
+        self.assertFalse(self.engine.serial.armed)
+        self.assertEqual(self.engine.serial.travel[1],0)
+        frames=list(self.engine.serial.writes);self.pump(.15)
+        self.assertEqual(list(self.engine.serial.writes),frames)
+        self.assertEqual(h.decode_command(frames[-1])[0],h.STOP)
+        self.engine.publish()
+        self.assertEqual(self.engine.drain()[-1]['position_task']['status'],'已到位')
+
+    def test_position_invalid_or_unsupported_never_continues(self):
+        for a,b,maximum in ((21,0,60),(0,0,0),(0,0,301),(float('nan'),0,60)):
+            with self.assertRaises(ValueError):self.start_position(a,b,maximum)
+        self.assertEqual(len(self.engine.serial.writes),0)
+        # 模拟旧固件拒绝cmd9，运行线程的错误路径必须撤销已经建立的使能。
+        def reject(*args):raise RuntimeError('command rejected: unsupported')
+        self.engine.client.set_distance=reject
+        self.engine.start();self.engine.heartbeat()
+        self.engine.post('start',command=9,a=.1,b=.1,max_rpm=60,period=.02,duration=30)
+        until=time.monotonic()+1
+        while time.monotonic()<until and not self.engine.error:
+            self.engine.heartbeat();time.sleep(.01)
+        self.engine.close()
+        self.assertIn('unsupported',self.engine.error)
+        self.assertIsNone(self.engine.motion)
+
+    def test_position_lease_loss_and_timeout_mark_aborted(self):
+        for cause in ('lease','telemetry','duration','disconnect'):
+            self.start_position()
+            if cause=='lease':
+                with self.engine.lock:self.engine.ui_beat-=1
+            elif cause=='telemetry':
+                self.engine.serial.silent=True
+                self.engine.client.latest_at-=.3
+            elif cause=='duration':self.engine.motion['end']=time.monotonic()-1
+            else:self.engine.disconnect()
+            serial=self.engine.serial
+            self.engine.step()
+            self.assertIsNone(self.engine.motion)
+            self.assertEqual(self.engine.position_task['status'],'已中止')
+            self.assertFalse(serial.armed)
+            if cause!='disconnect':
+                serial.silent=False;self.pump(.04)
+
 
 if __name__=='__main__':unittest.main()
