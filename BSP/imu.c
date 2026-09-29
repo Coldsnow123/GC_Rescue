@@ -47,14 +47,14 @@ static uint8_t InitSensor(void)
     /* 4. 配置陀螺仪和加速度计 (Bank 2) */
     if (icm_bank(2) != HAL_OK)
         return 0;
-    /* GYRO_SMPLRT_DIV = 0x07 (分频系数) */
-    if (icm_write(0x00, 0x07) != HAL_OK)
+    /* 分频设为4，使DLPF下约225Hz输出与5ms任务采样率接近。 */
+    if (icm_write(0x00, 0x04) != HAL_OK)
         return 0;
     /* GYRO_CONFIG_1: DLPFCFG=3 | FS=±250dps | DLPF_EN */
     if (icm_write(0x01, 0x19) != HAL_OK)  /* 0x19 = 0001 1001 */
         return 0;
-    /* ACCEL_SMPLRT_DIV_2 = 0x07 */
-    if (icm_write(0x11, 0x07) != HAL_OK)
+    /* 加速度计输出率同样设为约225Hz。 */
+    if (icm_write(0x11, 0x04) != HAL_OK)
         return 0;
     /* ACCEL_CONFIG: DLPFCFG=3 | FS=±2g | DLPF_EN */
     if (icm_write(0x14, 0x19) != HAL_OK)
@@ -128,15 +128,6 @@ uint8_t IMU_Update(void)
     /* 互补滤波: 融合加速度角与陀螺仪角速度
      * Pitch = atan2(ay,az) → 绕 X 轴 → 用 GX 积分 */
     ComplementaryFilter(imu.pitch, imu.gx);
-
-    /* Z 轴角速度积分 —— 仅供 VOFA 观察，无磁力计校正会漂移 */
-    /* Yaw (绕Z轴): gz>0 = 左转，积分后左转为正 */
-    imu.yaw_gyro += imu.gz * IMU_UPDATE_PERIOD_S;
-    if (imu.yaw_gyro > 180.0f) {
-        imu.yaw_gyro -= 360.0f;
-    } else if (imu.yaw_gyro <= -180.0f) {
-        imu.yaw_gyro += 360.0f;
-    }
 
     return 1U;
 }

@@ -8,6 +8,8 @@ try {
     $flags=@('-std=c11','-Wall','-Wextra','-Werror','-Itests/stubs','-IAPP','-IBSP')
     & $gcc @flags -D_GNU_SOURCE tests/test_imu.c BSP/imu.c -lm -o build/tests/test_imu.exe
     & .\build\tests\test_imu.exe
+    & $gcc @flags tests/test_inertial_nav.c BSP/inertial_nav.c -lm -o build/tests/test_inertial_nav.exe
+    & .\build\tests\test_inertial_nav.exe
     & $gcc @flags tests/test_duoji.c BSP/duoji.c -lm -o build/tests/test_duoji.exe
     & .\build\tests\test_duoji.exe
     & $gcc @flags tests/test_position.c BSP/position_loop.c -lm -o build/tests/test_position.exe

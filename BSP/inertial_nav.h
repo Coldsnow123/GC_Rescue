@@ -8,7 +8,7 @@ typedef struct {
     float y_m;
     float vx_mps;
     float vy_mps;
-    float yaw_deg;
+    float yaw_deg; /* 陀螺仪与差速编码器融合的相对航向，左转为正。 */
     float yaw_rate_dps;
 } InertialNav_State;
 

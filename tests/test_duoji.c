@@ -32,9 +32,9 @@ int main(void)
     assert(Duoji_Init());assert(htim12.started == 3);
     assert(htim12.compare[TIM_CHANNEL_2]==0);
     assert(!Duoji_SetAngle(1,0));assert(Duoji_SetAngle(2,120));
-    tick=999;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==0);
+    tick=DUOJI1_INIT_DELAY_MS-1U;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==0);
     unsigned events=update_events;
-    tick=1000;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==1500);
+    tick=DUOJI1_INIT_DELAY_MS;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==1500);
     assert(htim12.compare[TIM_CHANNEL_1]==1833);assert(update_events==events);
     assert(Duoji_SetAngle(2,90));
     assert(Duoji_SetAngle(1, 0));assert(htim12.compare[TIM_CHANNEL_2] == 500);
@@ -55,9 +55,9 @@ int main(void)
     fail_channel=TIM_CHANNEL_1;assert(!Duoji_Init());assert(htim12.started==0);
     assert(!Duoji_SetAngle(1, 0));
     fail_channel=-1;assert(Duoji_Init());
-    tick=UINT32_MAX-499U;assert(Duoji_Init());
-    tick=499;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==0);
-    tick=500;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==1500);
+    tick=UINT32_MAX-(DUOJI1_INIT_DELAY_MS/2U);uint32_t started=tick;assert(Duoji_Init());
+    tick=started+DUOJI1_INIT_DELAY_MS-1U;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==0);
+    tick=started+DUOJI1_INIT_DELAY_MS;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==1500);
     assert(Duoji_SetAngle(1,0));tick+=2000;Duoji_Process();assert(htim12.compare[TIM_CHANNEL_2]==500);
     puts("PASS: servo map/init/endpoints/quantization/invalid args/presets/start failure/nonblocking delay/wrap/one-shot");
 }

@@ -18,11 +18,21 @@ typedef struct {
 
 static void ImuTask_Update(void)
 {
+    static uint32_t previous_update_ms;
+    static uint8_t have_previous_update;
+    uint32_t now_ms = HAL_GetTick();
     if (IMU_Update() != 0U) {
+        float dt_s = have_previous_update ?
+                     (float)(uint32_t)(now_ms - previous_update_ms) * 0.001f :
+                     IMU_UPDATE_PERIOD_S;
+        previous_update_ms = now_ms;
+        have_previous_update = 1U;
+        if (dt_s <= 0.0f || dt_s > 0.05f) { dt_s = IMU_UPDATE_PERIOD_S; }
         InertialNav_Update(imu.ax, imu.ay, imu.az,
-                           imu.gx, imu.gy, imu.gz,
+                           imu.gx, imu.gy, -imu.gz,
                            ComplementaryFilter_GetPitch(), imu.roll,
-                           IMU_UPDATE_PERIOD_S);
+                           dt_s);
+        imu.yaw_gyro = InertialNav_GetYaw();
     }
 }
 

@@ -59,6 +59,8 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define LED_Pin GPIO_PIN_8
 #define LED_GPIO_Port GPIOE
+#define IMU_INT_Pin GPIO_PIN_12
+#define IMU_INT_GPIO_Port GPIOB
 #define BUZ_Pin GPIO_PIN_8
 #define BUZ_GPIO_Port GPIOA
 
