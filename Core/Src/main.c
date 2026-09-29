@@ -31,6 +31,7 @@
 #include "inertial_nav.h"
 #include "uart_app.h"
 #include "led_app.h"
+#include "duoji.h"
 
 /* USER CODE END Includes */
 
@@ -96,29 +97,27 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
+  MX_TIM1_Init();
   MX_TIM10_Init();
   MX_TIM11_Init();
   MX_TIM2_Init();
+  MX_TIM5_Init();
   MX_TIM4_Init();
   MX_USART2_UART_Init();
   MX_I2C2_Init();
   MX_USART3_UART_Init();
-  MX_TIM1_Init();
-  MX_TIM5_Init();
+  MX_TIM12_Init();
   /* USER CODE BEGIN 2 */
 scheduler_init();
 motor_init();
 encoder_init();
 SpeedPI_ControlInit();
 InertialNav_Init();
+if (!Duoji_Init()) { Error_Handler(); }
 
 
-if (IMU_Init() == 0U)
-{
- 
-    Error_Handler();
-
-}
+/* IMU故障不阻断串口和轮速/舵机调试；遥测flags bit5明确报告不可用。 */
+(void)IMU_Init();
 UartApp_Init();
 
 if (HAL_TIM_Base_Start_IT(&htim4) != HAL_OK)

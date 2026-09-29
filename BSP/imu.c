@@ -4,6 +4,8 @@
 #include "math.h"
 
 IMU_Data imu;
+static uint8_t initialized;
+static uint8_t healthy;
 
 static HAL_StatusTypeDef icm_read(uint8_t reg, uint8_t *data, uint16_t len) {
     return HAL_I2C_Mem_Read(&hi2c2, ICM_ADDR<<1, reg,
@@ -17,7 +19,7 @@ static HAL_StatusTypeDef icm_bank(uint8_t bank) {
     return icm_write(0x7F, bank << 4);  // REG_BANK_SEL 的 Bank 在 bit[5:4]
 }
 
-uint8_t IMU_Init(void)
+static uint8_t InitSensor(void)
 {
     uint8_t who_am_i;
 
@@ -65,11 +67,22 @@ uint8_t IMU_Init(void)
 
     /* 初始化互补滤波初值 */
     imu.yaw_gyro = 0.0f;
-    if (IMU_Read() == 1U) {
-        IMU_CalcAngle();
-    }
+    if (IMU_Read() == 0U) { return 0U; }
+    IMU_CalcAngle();
 
     return 1;
+}
+
+uint8_t IMU_Init(void)
+{
+    initialized = InitSensor();
+    healthy = initialized;
+    return initialized;
+}
+
+uint8_t IMU_IsReady(void)
+{
+    return healthy;
 }
 
 //连续读 12 字节 = 全部 6 轴
@@ -103,9 +116,12 @@ void IMU_CalcAngle(void)
 
 uint8_t IMU_Update(void)
 {
+    if (!initialized) { return 0U; } /* 启动失败不在5ms任务中反复等待I2C超时。 */
     if (IMU_Read() == 0U) {
+        healthy = 0U;
         return 0U;
     }
+    healthy = 1U;
 
     IMU_CalcAngle();
 

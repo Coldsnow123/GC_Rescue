@@ -29,9 +29,29 @@ const root=path.resolve(__dirname,'..');
  await page.locator('.port-discovery details').evaluate(e=>e.open=false);
  await page.locator('#demo').click();await page.waitForFunction(()=>document.getElementById('mode-badge').textContent==='离线模拟');
  assert.equal(await page.locator('#start').isDisabled(),true);
+ // 舵机端到端：控件→HTTP→串口二进制→模拟遥测→页面，移动滑块不自动发送。
+ await page.waitForFunction(()=>!document.querySelector('[data-servo="1"][data-action="0"]').disabled);
+ const oldTx=await page.locator('#last-tx').textContent();
+ await page.locator('#servo-slider-1').fill('120.5');
+ assert.equal(await page.locator('#servo-angle-1').inputValue(),'120.5');
+ assert.equal(await page.locator('#last-tx').textContent(),oldTx);
+ await page.locator('[data-servo="1"][data-action="0"]').click();
+ await page.waitForFunction(()=>document.getElementById('servo-feedback-1').textContent.includes('120.51'),null,{timeout:5000}).catch(async e=>{console.error(await page.locator('#banner').textContent(),await page.locator('#servo-feedback-1').textContent(),await page.locator('#logs').textContent());throw e;});
+ assert.equal(await page.locator('#armed').textContent(),'已停机');
+ await page.waitForFunction(()=>!document.querySelector('[data-servo="2"][data-action="0"]').disabled);
+ await page.locator('#servo-angle-2').fill('15');await page.locator('[data-servo="2"][data-action="0"]').click();
+ await page.waitForFunction(()=>document.getElementById('servo-feedback-2').textContent.includes('15.03'));
+ assert.match(await page.locator('#servo-feedback-1').textContent(),/120.51/);
+ for(const action of [1,2,3]) {
+   await page.waitForFunction(()=>!document.querySelector('[data-servo="2"][data-action="0"]').disabled);
+   await page.locator(`[data-servo="2"][data-action="${action}"]`).click();
+   await page.waitForFunction(a=>document.getElementById('servo-feedback-2').textContent.includes(['','抬起','降落','归中'][a]),action);
+ }
+ await page.locator('.servo-section').screenshot({path:path.join(root,'build/tests/studio-servos.png')});
+
  await page.locator('#target-a').fill('60');assert.equal(await page.locator('#target-mps-a').innerText(),'0.2042 m/s');
  await page.locator('#target-a').fill('260');await page.locator('#target-b').fill('-300');assert.equal(await page.locator('#target-mps-a').innerText(),'0.8849 m/s');assert.equal(await page.locator('#target-mps-b').innerText(),'-1.0210 m/s');await page.locator('#duration').selectOption('0');await page.locator('#safe').check();await page.locator('#start').click();
- await page.waitForFunction(()=>document.getElementById('armed').textContent==='运行中');await page.waitForFunction(()=>Number(document.getElementById('rpm-a').textContent)>200);assert.equal(await page.locator('#feedback-mps-a').innerText(),'0.8849 m/s');assert.match(await page.locator('#mps-a').innerText(),/m\/s$/);
+ await page.waitForFunction(()=>document.getElementById('armed').textContent==='运行中');await page.waitForFunction(()=>Number(document.getElementById('rpm-a').textContent)>200);assert.equal(await page.locator('[data-servo="1"][data-action="0"]').isDisabled(),true);assert.equal(await page.locator('#feedback-mps-a').innerText(),'0.8849 m/s');assert.match(await page.locator('#mps-a').innerText(),/m\/s$/);
  await page.locator('#target-a').fill('280');await page.locator('#apply').click();await page.waitForFunction(()=>Number(document.getElementById('rpm-a').textContent)>270);
  // 不只检查数据：确认有效flags=0时确实绘制了彩色曲线。
  await page.waitForFunction(()=>{const c=document.getElementById('speed-chart'),p=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let count=0;for(let i=0;i<p.length;i+=4)if(p[i]<70&&p[i+1]>100&&p[i+1]<180&&p[i+2]>60&&p[i+3]>100)count++;return count>40;});
@@ -58,7 +78,7 @@ const root=path.resolve(__dirname,'..');
  await page.locator('[data-page=overview]').click();await page.locator('#speed-mode').click();await page.locator('#target-a').fill('260');await page.locator('#target-b').fill('-300');await page.locator('[data-page=settings]').click();
  const configDownload=page.waitForEvent('download');await page.locator('#save-config').click();const configFile=path.join(root,'build/tests/studio-config.json');await (await configDownload).saveAs(configFile);
  await page.locator('[data-page=sensors]').click();await page.locator('#sensor-kind').selectOption('gyro');await page.screenshot({path:path.join(root,'build/tests/studio-sensors.png'),fullPage:true});
- await page.locator('[data-page=diagnostics]').click();assert.equal(await page.locator('#telemetry tr').count(),32);await page.locator('#hello').click();await page.waitForFunction(()=>document.getElementById('logs').textContent.includes('HELLO ACK'));await page.locator('#filter').fill('speed_a');assert.equal(await page.locator('#telemetry tr:visible').count(),1);
+ await page.locator('[data-page=diagnostics]').click();assert.equal(await page.locator('#telemetry tr').count(),40);await page.locator('#hello').click();await page.waitForFunction(()=>document.getElementById('logs').textContent.includes('HELLO ACK'));await page.locator('#filter').fill('speed_a');assert.equal(await page.locator('#telemetry tr:visible').count(),1);
  await page.locator('[data-page=overview]').click();await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:path.join(root,'build/tests/studio-mobile.png'),fullPage:true});
  // 真实HTTP操作权：另一个页面不能静默抢走运行控制。
  const second=await browser.newPage();await second.goto(url);await second.waitForSelector('#ownership:not(.hidden)');assert.equal(await second.locator('#demo').isDisabled(),true);await second.close();

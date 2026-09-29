@@ -31,6 +31,8 @@ class DemoSerial:
         self.timeout = False
         self.closed = False
         self.silent = False
+        self.servo_angles = [90.0, 90.0]
+        self.servo_actions = [3, 3]
         self.writes = deque(maxlen=1000)
         self.distance_task = None
         self.travel = [0.0, 0.0]
@@ -72,7 +74,7 @@ class DemoSerial:
             if self.mode == "position" and self.armed:
                 self.travel[i] += h.rpm_to_mps(self.rpm[i])*dt
         t = tick * .001
-        v = [0.0] * 32
+        v = [0.0] * 40
         v[:2] = self.rpm
         v[2:4] = self.target if self.mode != "pwm" else [0.0, 0.0]
         v[4:7] = [.004 * math.sin(t), .003 * math.cos(t), 1.0]
@@ -81,10 +83,12 @@ class DemoSerial:
         v[13:19] = [.2 * math.sin(t/5), .1 * math.cos(t/5), .04 * math.cos(t/5),
                      -.02 * math.sin(t/5), v[12], v[9]]
         v[19:24] = [h._board_uptime(tick), int(self.armed), *self.ack]
-        v[27:32] = [1 if self.baudrate == 921600 else 0, 3030, 1,
+        v[27:32] = [1 if self.baudrate == 921600 else 0, 3030, 2,
                      self.sample, (4 if self.mode == "pwm" else 0) | (2 if self.timeout else 0)]
         if self.mode == "position":
             v[31] |= 8 | (16 if all(self.distance_done) else 0)
+        v[32:40] = [*self.servo_angles, *(round(500+a*2000/180) for a in self.servo_angles),
+                    180, 180, *self.servo_actions]
         self.sample = (self.sample + 1) & 65535
         self.data.extend(h.encode_channels(v))
 
@@ -121,6 +125,17 @@ class DemoSerial:
                     self.session, self.deadline = sid, deadline
             elif sid != self.session:
                 status = 4
+            elif cmd == h.SERVO_CONTROL:
+                servo_id, action, angle = struct.unpack_from("<BBf", payload, 8)
+                if servo_id not in (1, 2) or action not in (0, 1, 2, 3) or not math.isfinite(angle) or not 0 <= angle <= 180 or (action != 0 and angle != 0):
+                    status = 3
+                else:
+                    target = angle if action == 0 else 90.0
+                    pulse = math.floor(500+target*2000/180+.5)
+                    self.servo_angles[servo_id-1] = (pulse-500)*180/2000
+                    self.servo_actions[servo_id-1] = action
+                    if not self.armed:
+                        self.deadline = deadline
             elif cmd == h.RUN:
                 self.armed, self.deadline, self.timeout = True, deadline, False
                 self.distance_task = None
@@ -300,7 +315,7 @@ class ConsoleEngine:
         self.rx_frames += 1
         self.samples.append((now, packet.values))
         if self.csv_writer:
-            self.csv_writer.writerow([datetime.now(timezone.utc).isoformat(), f"{now:.6f}", *packet.values])
+            self.csv_writer.writerow([datetime.now(timezone.utc).isoformat(), f"{now:.6f}", *packet.values, *([""] * (h.TELEMETRY_CHANNELS-len(packet.values)))])
             self.record_rows += 1
             if now - self.last_flush > 1:
                 self.csv_file.flush()
@@ -374,6 +389,13 @@ class ConsoleEngine:
             raise RuntimeError("请先连接串口或进入离线演示")
         if action in ("start", "apply"):
             self._start_or_update_motion(action, args)
+        elif action == "servo":
+            if self.motion:
+                raise RuntimeError("请先停止车轮，再进行舵机调试")
+            packet = self.client.set_servo(args["servo_id"], args["servo_action"], args["angle_deg"])
+            self.log(f"舵机{args['servo_id']}命令ACK成功：动作{args['servo_action']}，目标{packet.values[31+args['servo_id']]:.2f}°",
+                     event="servo", servo_id=args["servo_id"], action=args["servo_action"],
+                     requested_angle_deg=args["angle_deg"], ack=packet.ack)
         elif action == "pi":
             opened = self.client.session is None
             try:

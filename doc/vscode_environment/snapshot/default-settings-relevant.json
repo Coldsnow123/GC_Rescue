@@ -1,0 +1,22 @@
+{
+  "workbench.colorTheme": "Quiet Light",
+  "files.autoSave": "onFocusChange",
+  "workbench.settings.applyToAllProfiles": [
+    "files.encoding"
+  ],
+  "editor.quickSuggestions": {
+    "other": "on",
+    "comments": "off",
+    "strings": "off"
+  },
+  "editor.inlineSuggest.enabled": false,
+  "cmake.environment": {
+    "PATH": "c:/Users/15K/.vscode/extensions/stmicroelectronics.stm32cube-ide-build-cmake-1.43.0/resources/cube-cmake/win32;c:\\Users\\15K\\.vscode\\extensions\\stmicroelectronics.stm32cube-ide-core-1.1.0\\resources\\binaries\\win32\\x86_64;${env.PATH}"
+  },
+  "stm32cube-ide-core.enableTelemetry": false,
+  "openocd-tools.path": "E:/openocd-20260302/OpenOCD-20260302-0.12.0/bin/openocd.exe",
+  "stm32cube-ide-clangd.arguments": [
+    "starm-clangd",
+    "--query-driver=C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin\\arm-none-eabi-*"
+  ]
+}

@@ -7,11 +7,12 @@
 #include "main.h"
 #include "speed_pi.h"
 #include "usart.h"
+#include "duoji.h"
 #include <math.h>
 #include <string.h>
 
 #define RX_RING_SIZE 1024U /* 每路串口接收环形缓存容量，单位字节。 */
-#define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U)) /* 32个float32加4字节JustFloat尾标，共132字节。 */
+#define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U)) /* 40个float32加4字节尾标，共164字节。 */
 typedef struct {
     uint8_t bytes[RX_RING_SIZE];
     volatile uint16_t read,write;
@@ -107,6 +108,7 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
     case PROTO_CMD_OPEN_SESSION:case PROTO_CMD_RUN:size=8U;break;
     case PROTO_CMD_SET_SPEED:case PROTO_CMD_SET_PI:case PROTO_CMD_SET_PWM:size=16U;break;
     case PROTO_CMD_SET_DISTANCE:size=24U;break;
+    case PROTO_CMD_SERVO:size=14U;break;
     default:return PROTO_STATUS_BAD_COMMAND;
     }
     if(f->length!=size || f->flags!=0U) {return PROTO_STATUS_BAD_ARGUMENT;}
@@ -148,6 +150,13 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
         if(!isfinite(a)||!isfinite(b)) {return PROTO_STATUS_BAD_ARGUMENT;}
     }
     switch(f->command) {
+    case PROTO_CMD_SERVO:
+        if (!Duoji_Apply(f->payload[8],f->payload[9],Compact_ReadFloat(f->payload+10))) {
+            return PROTO_STATUS_BAD_ARGUMENT;
+        }
+        /* 舵机只更新待使能会话的占用期限，不触碰轮速deadline或使能状态。 */
+        if (!was_armed) { claim_deadline=deadline; }
+        break;
     case PROTO_CMD_RUN:
         if(was_armed || SpeedPI_IsEnabled()) {return PROTO_STATUS_BUSY;}
         if(!SpeedPI_TryEnableUntil(deadline)) {return PROTO_STATUS_EXPIRED;}
@@ -183,7 +192,7 @@ static void HandleCommand(uint8_t port,const Compact_Frame *frame)
     uint8_t status;
     if(s->fault) {return;}
     status=Execute(port,frame);
-    /* 上行保持原132B JustFloat；ACK只更新原通道21..23，不插入任何二进制应答。 */
+    /* ACK保持在21..23，不混入二进制应答。 */
     s->ack_seq=(float)frame->sequence;s->ack_cmd=(float)frame->command;s->ack_status=(float)status;
 }
 static float CounterFloat(uint32_t n)
@@ -196,6 +205,7 @@ static void SendSnapshot(uint8_t port,uint16_t sequence)
     float ch[PROTOCOL_TELEMETRY_CHANNELS]={0};
     uint8_t i;
     uint32_t flags=SpeedPI_HasTimedOut() ? 2U : 0U;
+    if (!IMU_IsReady()) { flags|=32U; }
     if (SpeedPI_IsPwmMode()) { flags|=4U; }
     if (SpeedPI_IsPositionMode()) { flags|=8U; }
     if (SpeedPI_PositionDone()) { flags|=16U; }
@@ -215,8 +225,15 @@ static void SendSnapshot(uint8_t port,uint16_t sequence)
     ch[24]=CounterFloat(Protocol_GetRxErrorCount(port));
     ch[25]=CounterFloat(s->dropped); ch[26]=CounterFloat(s->tx_skipped);
     ch[27]=(float)port; ch[28]=PROTOCOL_MAGIC; ch[29]=PROTOCOL_VERSION; ch[30]=(float)sequence;
+    for (uint8_t id=1U;id<=2U;++id) {
+        const Duoji_State *servo=Duoji_GetState(id);
+        ch[31U+id]=servo->angle_deg;
+        ch[33U+id]=(float)servo->pulse_us;
+        ch[35U+id]=Duoji_GetMaxAngle(id);
+        ch[37U+id]=(float)servo->action;
+    }
     /* +Inf与帧尾相同；异常数据置零且置flags位0，不能当有效测量。 */
-    for (i=0U;i<31U;++i) {
+    for (i=0U;i<PROTOCOL_TELEMETRY_CHANNELS;++i) {
         if (!isfinite(ch[i])) { ch[i]=0.0f; flags|=1U; }
     }
     ch[31]=(float)flags;

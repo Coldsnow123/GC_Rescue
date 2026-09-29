@@ -7,12 +7,20 @@
 #include "speed_pi.h"
 #include "imu.h"
 #include "usart.h"
+#include "duoji.h"
+#include "tim.h"
+TIM_HandleTypeDef htim12;
+HAL_StatusTypeDef HAL_TIM_GenerateEvent(TIM_HandleTypeDef *h,uint32_t event) { (void)h;(void)event;return HAL_OK; }
+static uint8_t imu_ready=1U;
+uint8_t IMU_IsReady(void) { return imu_ready; }
+HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *h,uint32_t ch) { h->started|=1U<<ch;return HAL_OK; }
+HAL_StatusTypeDef HAL_TIM_PWM_Stop(TIM_HandleTypeDef *h,uint32_t ch) { h->started&=~(1U<<ch);return HAL_OK; }
 UART_HandleTypeDef huart2={0}, huart3={1};
 volatile Encoder_data enc_a,enc_b;
 IMU_Data imu;
 static uint32_t tick;
 static float duty[2];
-static uint8_t wire[2][132];
+static uint8_t wire[2][164];
 static unsigned sent[2];
 uint32_t HAL_GetTick(void) { return tick; }
 void Encoder_update(void) {}
@@ -28,16 +36,16 @@ float InertialNav_GetVy(void) { return 0; }
 float InertialNav_GetYaw(void) { return 0; }
 float InertialNav_GetYawRate(void) { return 0; }
 HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *u,uint8_t *data,uint16_t n) {
-    assert(n==132); memcpy(wire[u->port],data,n); ++sent[u->port]; return HAL_OK;
+    assert(n==164); memcpy(wire[u->port],data,n); ++sent[u->port]; return HAL_OK;
 }
 static void snapshot(void) {
     HAL_UART_TxCpltCallback(&huart2); HAL_UART_TxCpltCallback(&huart3);
     Protocol_SendTelemetry();
 }
 static void ack(unsigned port,unsigned seq,unsigned cmd,unsigned status) {
-    float v[32]; snapshot(); assert(JustFloat_Decode(wire[port],132,v,32));
+    float v[40]; snapshot(); assert(JustFloat_Decode(wire[port],164,v,40));
     assert(v[21]==seq && v[22]==cmd && v[23]==status);
-    assert(v[27]==port && v[28]==3030 && v[29]==1);
+    assert(v[27]==port && v[28]==3030 && v[29]==2);
 }
 static unsigned checks;
 static uint16_t packet(uint8_t *bytes,unsigned cmd,unsigned seq,uint32_t sid,uint32_t deadline,float a,float b) {
@@ -60,9 +68,18 @@ static void distance(unsigned seq,uint32_t task,float a,float b,float maximum) {
     uint16_t n=Compact_Encode(&f,bytes);assert(n==34);
     Protocol_RxDma(1,bytes,7);Protocol_Process();Protocol_RxDma(1,bytes+7,n-7);Protocol_Process();++checks;
 }
+static void servo(unsigned port,unsigned seq,uint32_t sid,uint32_t deadline,unsigned id,unsigned action,float angle) {
+    Compact_Frame f={0};uint8_t bytes[74];f.command=10;f.sequence=(uint16_t)seq;f.length=14;
+    Compact_WriteU32(f.payload,sid);Compact_WriteU32(f.payload+4,deadline);
+    f.payload[8]=(uint8_t)id;f.payload[9]=(uint8_t)action;Compact_WriteFloat(f.payload+10,angle);
+    uint16_t n=Compact_Encode(&f,bytes);assert(n==24);
+    Protocol_RxDma((uint8_t)port,bytes,11);Protocol_Process();
+    Protocol_RxDma((uint8_t)port,bytes+11,n-11);Protocol_Process();++checks;
+}
 static void reset(uint32_t now) {
     tick=now;memset(&imu,0,sizeof imu);memset(sent,0,sizeof sent);
-    enc_a.speed_rpm=enc_b.speed_rpm=0;SpeedPI_ControlInit();Protocol_Init();
+    enc_a.speed_rpm=enc_b.speed_rpm=0;SpeedPI_ControlInit();
+    tick=now-DUOJI1_INIT_DELAY_MS;assert(Duoji_Init());tick=now;Duoji_Process();Protocol_Init();
 }
 static void arm(unsigned port,uint32_t sid,unsigned seq) {
     command(port,8,seq,sid,tick+300,0,0);ack(port,seq,8,0);
@@ -99,7 +116,7 @@ static void parser_tests(void) {
     puts("PASS: CRC golden vector, every bit flipped, bounded fragments/noise/embedded SOF/max payload/parser timeout");
 }
 int main(int argc,char **argv) {
-    float a,b,v[32];uint8_t raw[74],noise[1100];uint16_t n;unsigned i;
+    float a,b,v[40];uint8_t raw[74],noise[1100];uint16_t n;unsigned i;
     parser_tests();reset(1000);
     command(1,1,9,0,0,0,0);ack(1,9,1,0);
     {float legacy[]={3030,1,4,2,0,0};uint8_t bytes[28];JustFloat_Encode(legacy,6,bytes,28);
@@ -110,7 +127,7 @@ int main(int argc,char **argv) {
     command(0,7,31,123,1200,100,100);ack(0,31,7,4);
     command(1,7,22,123,1150,500.5f,250.25f);ack(1,22,7,0);
     SpeedPI_ControlTick();assert(duty[0]==500.5f&&duty[1]==250.25f);
-    snapshot();assert(JustFloat_Decode(wire[1],132,v,32));assert(((unsigned)v[31]&4) && v[2]==0 && v[3]==0);
+    snapshot();assert(JustFloat_Decode(wire[1],164,v,40));assert(((unsigned)v[31]&4) && v[2]==0 && v[3]==0);
     command(0,1,32,0,0,0,0);ack(0,32,1,0);ack(1,22,7,0);
     /* 旧序号、同序号不同载荷、新RUN不得覆盖目标；查询/PI不续期。 */
     command(1,7,21,123,1300,100,100);ack(1,21,7,6);
@@ -169,8 +186,8 @@ int main(int argc,char **argv) {
     /* 同轮OPEN明确USART3优先。 */
     reset(8000);n=packet(raw,8,1,111,8200,0,0);Protocol_RxDma(0,raw,n);
     n=packet(raw,8,1,112,8200,0,0);Protocol_RxDma(1,raw,n);Protocol_Process();ack(1,1,8,0);ack(0,1,8,7);
-    /* 固定32路上行、非有限值标志和TX忙保留逻辑。 */
-    imu.ax=INFINITY;snapshot();assert(JustFloat_Decode(wire[0],132,v,32));assert(v[4]==0&&((unsigned)v[31]&1));
+    /* 40路v2上行、非有限值标志和TX忙保留逻辑。 */
+    imu.ax=INFINITY;snapshot();assert(JustFloat_Decode(wire[0],164,v,40));assert(v[4]==0&&((unsigned)v[31]&1));
     {unsigned count=sent[0];Protocol_SendTelemetry();assert(sent[0]==count);}
     SpeedPI_GetTarget(&a,&b);assert(a==0&&b==0);
     /* 损坏的长候选包吞入多个完整帧：输入结束也必须立即排空尾部STOP。 */
@@ -212,7 +229,7 @@ int main(int argc,char **argv) {
     command(1,2,3,991,12200,260,-300);ack(1,3,2,0);
     SpeedPI_GetTarget(&a,&b);assert(a==260&&b==-300);
     SpeedPI_ControlTick();assert(duty[0]>0&&duty[1]<0);
-    snapshot();assert(JustFloat_Decode(wire[1],132,v,32));assert(v[2]==260&&v[3]==-300);
+    snapshot();assert(JustFloat_Decode(wire[1],164,v,40));assert(v[2]==260&&v[3]==-300);
     command(1,2,4,991,12200,NAN,0);ack(1,4,2,3);
     command(1,2,4,991,12200,INFINITY,0);ack(1,4,2,3);
     command(1,7,4,991,12200,900,90);ack(1,4,7,0);
@@ -222,7 +239,7 @@ int main(int argc,char **argv) {
     distance(3,1,.1f,-.1f,60);ack(1,3,9,0);SpeedPI_ControlTick();assert(duty[0]>0&&duty[1]<0);
     enc_a.count=407;enc_b.count=-407;distance(4,1,.1f,-.1f,60);ack(1,4,9,0);
     for(i=0;i<20;i++){tick+=5;SpeedPI_ControlTick();}
-    snapshot();assert(JustFloat_Decode(wire[1],132,v,32));assert((unsigned)v[31]==24&&v[2]==0&&v[3]==0);
+    snapshot();assert(JustFloat_Decode(wire[1],164,v,40));assert((unsigned)v[31]==24&&v[2]==0&&v[3]==0);
     distance(5,1,.1f,-.1f,60);ack(1,5,9,0);assert(SpeedPI_PositionDone());
     distance(6,1,.2f,-.1f,60);ack(1,6,9,6);
     distance(6,2,NAN,0,60);ack(1,6,9,3);
@@ -232,13 +249,36 @@ int main(int argc,char **argv) {
     distance(7,2,.1f,-.1f,60);ack(1,7,9,0);
     command(0,3,1,0,0,0,0);assert(!SpeedPI_IsPositionMode()&&!SpeedPI_IsEnabled());
     distance(8,2,.1f,-.1f,60);ack(1,8,9,4);
+    reset(15000);
+    command(1,8,1,1234,15300,0,0);ack(1,1,8,0);
+    servo(1,2,1234,15200,1,0,180);ack(1,2,10,0);
+    assert(!SpeedPI_IsEnabled() && htim12.compare[TIM_CHANNEL_2]==2500 && htim12.compare[TIM_CHANNEL_1]==1500);
+    servo(1,2,1234,15200,1,0,180);ack(1,2,10,0);
+    servo(1,2,1234,15200,1,0,0);ack(1,2,10,6);assert(htim12.compare[TIM_CHANNEL_2]==2500);
+    servo(0,3,1234,15200,1,0,0);ack(0,3,10,4);
+    servo(1,3,1234,15000,1,0,0);ack(1,3,10,5);
+    servo(1,3,1234,15200,0,0,0);ack(1,3,10,3);
+    servo(1,3,1234,15200,1,0,NAN);ack(1,3,10,3);
+    servo(1,3,1234,15200,1,0,181);ack(1,3,10,3);
+    servo(1,3,1234,15200,2,2,0);ack(1,3,10,0);
+    snapshot();assert(JustFloat_Decode(wire[1],164,v,40));
+    assert(v[32]==180 && v[33]==90 && v[34]==2500 && v[35]==1500 && v[36]==180 && v[37]==180 && v[38]==0 && v[39]==2);
+    command(1,3,4,0,0,0,0);assert(htim12.compare[TIM_CHANNEL_2]==2500);
+    tick=15600;Protocol_Process();assert(htim12.compare[TIM_CHANNEL_2]==2500);
+    arm(1,1235,10);
+    command(1,2,12,1235,tick+100,20,20);ack(1,12,2,0);
+    servo(1,13,1235,tick+300,1,3,0);ack(1,13,10,0);
+    tick+=100;SpeedPI_ControlTick();assert(!SpeedPI_IsEnabled());
+    assert(htim12.compare[TIM_CHANNEL_2]==1500); /* 不续轮速有效期，超时不改变舵机目标。 */
     /* Python生成的文件可经真实C解析与业务回放。 */
+    imu_ready=0U;snapshot();assert(JustFloat_Decode(wire[1],164,v,40));assert(((unsigned)v[31]&32U)!=0U);
+    imu_ready=1U;
     if(argc>1) {
         FILE *fp=fopen(argv[1],"rb");int c;assert(fp);reset(10000);
         while((c=fgetc(fp))!=EOF) {uint8_t ch=(uint8_t)c;Protocol_RxDma(1,&ch,1);Protocol_Process();}fclose(fp);
         SpeedPI_ControlTick();assert(duty[0]==500.5f&&duty[1]==250.25f);ack(1,3,7,0);
     }
     for(i=0;i<2;++i) {assert(sent[i]>0);}
-    printf("PASS: %u commands, owner/STOP/session/seq/deadline/watchdog, PWM float limits, unchanged JustFloat telemetry\n",checks);
+    printf("PASS: %u commands, owner/STOP/session/seq/deadline/watchdog, PWM float limits, 40-channel JustFloat telemetry\n",checks);
     return 0;
 }

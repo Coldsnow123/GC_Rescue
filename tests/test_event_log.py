@@ -43,7 +43,7 @@ class EventLogTests(unittest.TestCase):
             self.assertEqual(stopped['position_task']['status'],'已中止')
             self.assertTrue(stopped['stop_sent'])
             self.assertGreaterEqual(stopped['elapsed_s'],0)
-            self.assertEqual(len(stopped['telemetry']),32)
+            self.assertEqual(len(stopped['telemetry']),40)
 
     def test_unwritable_directory_does_not_prevent_stop(self):
         with tempfile.TemporaryDirectory() as directory:

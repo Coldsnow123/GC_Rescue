@@ -9,3 +9,32 @@
 .position-result{margin-top:20px;padding:20px 24px}.position-result h2{margin:6px 0}.position-result p{font-size:12px;line-height:1.8}.position-result .field-hint{margin-bottom:0}#position-options{margin-top:12px}#position-max{margin-top:5px}
 
 #event-log-path{overflow-wrap:anywhere}
+
+/* 波形工具：控制区、图例、读数分层，窄屏自然换行。 */
+.chart-tools{flex-wrap:wrap}.chart-tools #speed-unit{width:76px}
+.wave-toolbar{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
+.wave-buttons{display:flex;flex-wrap:wrap;gap:5px}
+.wave-buttons button,.wave-axis button{font-size:11px;padding:7px 9px;border:1px solid #dce6df;background:#f8fbf9;color:#355a48;min-height:34px}
+.wave-buttons button:hover,.wave-axis button:hover{background:#e7f2ec}
+.wave-buttons button[aria-pressed=true]{background:#e1f1e9;color:#155e49;border-color:#9bbdac}
+.wave-axis{padding:9px 0 2px;margin-top:10px}.wave-axis summary{font-size:11px;color:#526f60}
+.wave-axis-fields{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin-top:10px}
+.wave-axis-fields>label{font-size:11px;min-width:0}.wave-axis-fields input[type=number]{width:110px;max-width:100%;font:12px Consolas,monospace;margin-top:3px;padding:7px}
+.wave-axis-fields .wave-check{display:flex;align-items:center;gap:6px;align-self:center}
+.wave-error{font-size:11px;color:#a64837;margin-top:6px}
+.wave-legend{margin:14px 0 6px;flex-wrap:wrap;gap:8px 16px}
+.wave-legend label{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#3d594c;cursor:pointer;min-height:30px}
+.wave-legend input{margin:0;width:14px;height:14px;accent-color:#188775}
+.wave-legend i{display:inline-block;width:19px;border-top-width:2px}
+.wave-status{color:#60796b;font:10px/1.8 Consolas,'Microsoft YaHei',monospace;padding:5px 0 8px;overflow-wrap:anywhere}
+.wave-canvas{cursor:crosshair;touch-action:pan-y;border-radius:6px}
+.wave-canvas:focus-visible{outline:2px solid #188775;outline-offset:3px}
+.wave-tooltip{position:absolute;pointer-events:none;z-index:2;padding:9px 12px;border:1px solid #cddfd3;border-radius:6px;background:#fffffff5;box-shadow:0 4px 18px #1c403126;white-space:pre;max-width:100%;overflow:hidden;font:11px/1.8 Consolas,'Microsoft YaHei',monospace;color:#244639}
+.wave-readout{overflow-x:auto;margin:8px 0 0;padding:9px 0;border-top:1px solid #e4ece7;color:#647d6e;font-size:11px;min-height:35px}
+.wave-readout table{font:11px/1.6 Consolas,'Microsoft YaHei',monospace;table-layout:fixed}
+.wave-readout td,.wave-readout th{padding:6px 5px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.wave-readout th{position:static;background:#f1f7f3;color:#3c5b4c}.wave-readout tr:nth-child(2){color:#245647}
+.wave-readout th:first-child{width:32%}.wave-help{font-size:10px;line-height:1.9;color:#6b8074;margin:4px 0 13px}
+@media(max-width:600px){.wave-buttons button,.wave-axis button{min-height:40px;padding:8px 10px}.wave-legend label{min-height:38px}.wave-readout table{font-size:10px}.wave-status{font-size:10px}.wave-toolbar{margin-top:10px}.chart-tools select{font-size:12px}}
+
+.servo-section{margin-top:20px;padding:24px}.servo-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.servo-panel{border:1px solid #dce7df;border-radius:10px;padding:18px;background:#f9fcfa;min-width:0}.servo-panel h3{font-size:14px;margin:0}.servo-panel small{font-size:10px;color:#6b8275}.servo-panel>label{display:block;margin-top:18px;font-size:12px}.servo-angle-row{display:flex;gap:10px;margin-top:6px}.servo-angle-row input{min-width:0;font-size:20px;font-variant-numeric:tabular-nums}.servo-angle-row button{white-space:nowrap}.servo-panel input[type=range]{width:100%;padding:0;margin-top:20px;accent-color:#188775;height:24px}.servo-scale{display:flex;justify-content:space-between;color:#688171;font-size:10px}.servo-actions{display:flex;gap:8px;margin-top:16px}.servo-actions button{flex:1}.servo-feedback{font:12px/1.8 Consolas,'Microsoft YaHei',monospace;color:#256a50;padding:12px 0 0}.servo-section>.field-hint{margin-bottom:0}@media(max-width:700px){.servo-grid{grid-template-columns:1fr}.servo-section{padding:18px}.servo-panel{padding:15px}}

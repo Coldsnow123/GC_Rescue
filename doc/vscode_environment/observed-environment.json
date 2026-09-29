@@ -1,0 +1,29 @@
+{
+  "captured": "2026-09-28",
+  "platform": "Windows x64",
+  "vscode_version": "1.139.1",
+  "vscode_commit": "04c0d99f4fb0d8afe6ce4f0c58e31e183ac3e4b1",
+  "profile_name": "STM32（链接cubemx）",
+  "profile_directory": "-4bd8e789",
+  "project": "D:\\桌面\\gongchuang\\tiaoshi\\demo",
+  "workspace": "C30D-rescue.code-workspace",
+  "cmake_launcher": "cube-cmake",
+  "versions": {
+    "cmake": "4.0.1+st.3",
+    "ninja": "1.13.1+st.1",
+    "gcc": "14.3.1+st.2",
+    "gdb": "14.3.1+st.2",
+    "clangd": "19.1.2+st.3"
+  },
+  "cubemx_version_in_ioc": "6.18.1",
+  "cubemx_database_in_ioc": "DB.6.0.181",
+  "compile_standard": "gnu11",
+  "cpu": "cortex-m4",
+  "fpu": "fpv4-sp-d16",
+  "float_abi": "hard",
+  "analyzer_patch": {
+    "version": "1.4.0",
+    "entry_sha256": "DBC1785ECADBEC613FA610B618400CC383E86E989885B73D852B4D2DEF2F2E1C",
+    "helper_sha256": "9AEFF9B7AD6AEC1CD1FD5E5EEE0522BA612560506BCB21F35F4F5F4065341BC5"
+  }
+}

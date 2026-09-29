@@ -13,14 +13,15 @@ import time
 from c03d_kinematics import rpm_to_mps, mps_to_rpm, twist_to_wheel_mps
 
 TAIL = bytes.fromhex("00 00 80 7F")
-MAGIC, VERSION = 3030.0, 1.0
-TELEMETRY_CHANNELS = 32
+MAGIC, VERSION = 3030.0, 2.0
+TELEMETRY_CHANNELS = 40
 DOWNLINK_VERSION = 2
 MAX_PAYLOAD = 64
 DEFAULT_TTL_MS = 250
 MAX_TTL_MS = 400
 OPEN_SESSION = 8
 SET_DISTANCE = 9
+SERVO_CONTROL = 10
 UINT32_MASK = 0xffffffff
 FLOAT32_MAX = float.fromhex("0x1.fffffep+127")  # 协议数值格式上限，不是电机转速限幅。
 MAX_PWM = 1000.0  # float千分比：500.5=50.05%，1000=100%；板端按实际ARR换算。
@@ -37,13 +38,15 @@ CHANNEL_NAMES = (
     "uptime_s", "armed", "ack_sequence", "ack_command", "ack_status",
     "rx_error_discard_count", "rx_dropped_bytes", "tx_skipped",
     "port", "magic", "version", "sample_sequence", "flags",
+    "servo1_target_deg", "servo2_target_deg", "servo1_pulse_us", "servo2_pulse_us",
+    "servo1_max_deg", "servo2_max_deg", "servo1_action", "servo2_action",
 )
 
 
 def encode_channels(values):
     values = tuple(float(v) for v in values)
-    if not 1 <= len(values) <= 32 or not all(math.isfinite(v) for v in values):
-        raise ValueError("JustFloat requires 1..32 finite float32 values")
+    if not 1 <= len(values) <= 40 or not all(math.isfinite(v) for v in values):
+        raise ValueError("JustFloat requires 1..40 finite float32 values")
     try:
         body = struct.pack("<" + "f" * len(values), *values)
     except (OverflowError, struct.error) as exc:
@@ -52,7 +55,7 @@ def encode_channels(values):
 
 
 def decode_frame(frame, channels):
-    if not 1 <= channels <= 32 or len(frame) != 4 * (channels + 1) or frame[-4:] != TAIL:
+    if not 1 <= channels <= 40 or len(frame) != 4 * (channels + 1) or frame[-4:] != TAIL:
         raise ValueError("bad JustFloat size/tail")
     values = struct.unpack("<" + "f" * channels, frame[:-4])
     if not all(math.isfinite(v) for v in values):
@@ -60,8 +63,8 @@ def decode_frame(frame, channels):
     return values
 
 
-def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None, task_id=None, max_rpm=None):
-    if command not in (*COMMANDS.values(), SET_DISTANCE) or int(command) != command:
+def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None, task_id=None, max_rpm=None, servo_id=None, action=None, angle_deg=0.0):
+    if command not in (*COMMANDS.values(), SET_DISTANCE, SERVO_CONTROL) or int(command) != command:
         raise ValueError("unknown command")
     if type(sequence) is not int or not 0 <= sequence <= 65535:
         raise ValueError("sequence must be an integer in 0..65535")
@@ -87,8 +90,20 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
             raise ValueError("relative wheel distances must be in [-20,20] metres")
     elif task_id is not None or max_rpm is not None:
         raise ValueError("distance arguments only apply to SET_DISTANCE")
+    if command == SERVO_CONTROL:
+        if type(servo_id) is not int or servo_id not in (1, 2):
+            raise ValueError("servo_id must be 1 (camera) or 2 (ring)")
+        if type(action) is not int or action not in (0, 1, 2, 3):
+            raise ValueError("servo action must be 0..3")
+        angle_deg = float(angle_deg)
+        if not math.isfinite(angle_deg) or not 0 <= angle_deg <= 180:
+            raise ValueError("servo angle must be finite 0..180 degrees")
+        if action != 0 and angle_deg != 0:
+            raise ValueError("preset/center command angle must be zero")
+    elif servo_id is not None or action is not None or angle_deg != 0:
+        raise ValueError("servo arguments only apply to SERVO_CONTROL")
     payload = b""
-    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE):
+    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE, SERVO_CONTROL):
         if type(session) is not int or not 1 <= session <= UINT32_MASK:
             raise ValueError("this command requires a nonzero uint32 session")
         if type(deadline) is not int or not 0 <= deadline <= UINT32_MASK:
@@ -98,6 +113,8 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
             payload += struct.pack("<ff", a, b)
         elif command == SET_DISTANCE:
             payload += struct.pack("<Ifff", task_id, a, b, max_rpm)
+        elif command == SERVO_CONTROL:
+            payload += struct.pack("<BBf", servo_id, action, angle_deg)
     body = struct.pack("<BBBBH", DOWNLINK_VERSION, command, len(payload), 0, sequence) + payload
     return b"\xa5\x5a" + body + struct.pack("<H", binascii.crc_hqx(body, 0xffff))
 
@@ -151,20 +168,25 @@ def _integer(v, lo, hi):
 
 
 def valid_telemetry(v):
-    return (len(v) == 32 and v[28] == MAGIC and v[29] == VERSION
+    return (len(v) in (32, 40) and (len(v), v[29]) in ((32, 1.0), (40, 2.0)) and v[28] == MAGIC
             and v[20] in (0.0, 1.0) and _integer(v[21], -1, 65535)
             and _integer(v[22], 0, 255) and _integer(v[23], -1, 7)
             and v[27] in (0.0, 1.0) and _integer(v[30], 0, 65535)
-            and _integer(v[31], 0, 31))
+            and _integer(v[31], 0, 63 if len(v) == 40 else 31)
+            and (len(v) == 32 or (
+                all(0 <= v[i] <= 180 for i in (32, 33))
+                and all(_integer(v[i], 500, 2500) for i in (34, 35))
+                and v[36] == v[37] == 180
+                and all(_integer(v[i], 0, 3) for i in (38, 39)))))
 
 
 class StreamDecoder:
-    """持久、有界的滑动窗口；read超时不丢掉半帧。"""
-    def __init__(self, channels=32, validator=valid_telemetry):
-        if not 1 <= channels <= 32:
+    """有界滑窗；默认识别32路v1和40路v2，也支持显式指定通道数。"""
+    def __init__(self, channels=None, validator=valid_telemetry):
+        if channels is not None and not 1 <= channels <= 40:
             raise ValueError("invalid channel count")
         self.channels, self.validator = channels, validator
-        self.frame_bytes = 4 * (channels + 1)
+        self.frame_bytes = 4 * ((channels or 40) + 1)
         self.buffer = bytearray()
         self.discarded = 0
 
@@ -172,18 +194,24 @@ class StreamDecoder:
         frames = []
         for byte in data:
             self.buffer.append(byte)
-            if len(self.buffer) < self.frame_bytes:
-                continue
-            try:
-                values = decode_frame(bytes(self.buffer), self.channels)
-                if self.validator is not None and not self.validator(values):
-                    raise ValueError("invalid schema")
-            except ValueError:
+            if self.buffer[-4:] == TAIL:
+                for channels in ((self.channels,) if self.channels else (40, 32)):
+                    size = 4 * (channels + 1)
+                    if len(self.buffer) < size:
+                        continue
+                    try:
+                        values = decode_frame(bytes(self.buffer[-size:]), channels)
+                        if self.validator is not None and not self.validator(values):
+                            continue
+                    except ValueError:
+                        continue
+                    self.discarded += len(self.buffer) - size
+                    self.buffer.clear()
+                    frames.append(values)
+                    break
+            if len(self.buffer) >= self.frame_bytes:
                 del self.buffer[0]
                 self.discarded += 1
-                continue
-            self.buffer.clear()
-            frames.append(values)
         return frames
 
 
@@ -287,7 +315,7 @@ class C30DClient:
         low, high = uptime_tick_bounds(self.latest.values[19])
         age_ms = (time.monotonic()-self.latest_at)*1000
         baud = getattr(self.serial, "baudrate", 115200)
-        wire_ms = 132*10*1000/max(baud, 1)
+        wire_ms = (len(self.latest.values)+1)*4*10*1000/max(baud, 1)
         # 延迟只消耗有效期，不从PC时间外推并延长板端deadline。
         if high-low > 50 or self.ttl_ms-(high-low)-age_ms-wire_ms < 20:
             raise TimeoutError("telemetry stale/coarse; refusing to extend a motion target")
@@ -340,7 +368,7 @@ class C30DClient:
         if self.session is not None:
             raise RuntimeError("session already open; stop before opening another")
         self._wait_telemetry()
-        # HELLO ACK确认当前固件接收v2帧；上行版本仍为1。
+        # HELLO ACK确认当前固件接收v2下行帧。
         self.request(HELLO)
         sid = secrets.randbelow(UINT32_MASK)+1
         seq = self._next_sequence()
@@ -356,6 +384,29 @@ class C30DClient:
         packet = self.request(RUN)
         self.armed = True
         return packet
+
+    def set_servo(self, servo_id, action=0, angle_deg=0.0):
+        """停机调试用：打开临时会话、等待ACK后释放；不发送RUN，不改变舵机保持。"""
+        # 在任何写操作之前完成参数与固件能力校验。
+        build_command(SERVO_CONTROL, 0, session=1, deadline=1,
+                      servo_id=servo_id, action=action, angle_deg=angle_deg)
+        self._wait_telemetry()
+        if len(self.latest.values) != 40:
+            raise RuntimeError("firmware has no servo telemetry; flash the new firmware first")
+        if self.armed or self.latest.armed:
+            raise RuntimeError("stop wheels before synchronous servo tuning")
+        opened = self.session is None
+        try:
+            if opened:
+                self.open_session()
+            seq = self._next_sequence()
+            self._write(build_command(SERVO_CONTROL, seq, session=self.session,
+                                      deadline=self._deadline(), servo_id=servo_id,
+                                      action=action, angle_deg=angle_deg))
+            return self._wait_ack(seq, SERVO_CONTROL)
+        finally:
+            if opened and self.may_control:
+                self.stop_best_effort()  # STOP只停车和释放会话，舵机保持最后目标。
 
     def set_speed(self, a, b):
         return self.request(SET_SPEED, a, b)
@@ -425,7 +476,7 @@ def print_packet(packet):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="C30D二进制v2下行 / 32通道JustFloat上行")
+    parser = argparse.ArgumentParser(description="C30D二进制v2下行 / 兼容32/40通道JustFloat上行")
     parser.add_argument("--port", help="COM7 / /dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=921600)
     parser.add_argument("--hex", action="store_true", help="离线组帧；运动帧需要真实会话和板端deadline")

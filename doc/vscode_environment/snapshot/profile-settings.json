@@ -1,0 +1,28 @@
+{
+    "cmake.environment": {
+        "PATH": "c:/Users/15K/.vscode/extensions/stmicroelectronics.stm32cube-ide-build-cmake-1.46.0-win32-x64/resources/cube-cmake/win32/x86_64;c:\\Users\\15K\\.vscode\\extensions\\stmicroelectronics.stm32cube-ide-core-1.4.0-win32-x64\\resources\\binaries\\win32\\x86_64;${env.PATH}"
+    },
+    "debug.allowBreakpointsEverywhere": true,
+    "claudeCodeChat.thinking.intensity": "think",
+    "claudeCode.preferredLocation": "panel",
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "github.copilot.enable": {
+        "*": false,
+        "plaintext": false,
+        "markdown": false,
+        "scminput": false,
+        "c": true
+    },
+    "stm32cube-ide-clangd.enableLinting": true,
+    "stm32cube-ide-debug-core.device-manager.StlinkConnectionErrorNotification": false,
+    "errorLens.enabledDiagnosticLevels": [
+        "error",
+        "info"
+    ],
+    "errorLens.enabled": false,
+    "files.saveConflictResolution": "overwriteFileOnDisk",
+    "workbench.sideBar.location": "right",
+    "chat.viewSessions.orientation": "stacked",
+    "github.copilot.nextEditSuggestions.eagerness": "medium",
+    "stm32cube-ide-core.enableOfflineMode": false
+}

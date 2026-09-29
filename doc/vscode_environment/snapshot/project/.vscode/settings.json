@@ -1,0 +1,46 @@
+{
+  "C_Cpp.intelliSenseEngine": "disabled",
+  "editor.quickSuggestions": {
+    "other": "on",
+    "comments": "off",
+    "strings": "off"
+  },
+  "cmake.cmakePath": "cube-cmake",
+  "cmake.configureArgs": [
+    "-DCMAKE_COMMAND=cube-cmake"
+  ],
+  "cmake.environment": {
+    "PATH": "C:\\Users\\15K\\.vscode\\extensions\\stmicroelectronics.stm32cube-ide-build-cmake-1.46.0-win32-x64\\resources\\cube-cmake\\win32\\x86_64;C:\\Users\\15K\\.vscode\\extensions\\stmicroelectronics.stm32cube-ide-core-1.4.0-win32-x64\\resources\\binaries\\win32\\x86_64;C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\cmake\\4.0.1+st.3\\bin;C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\ninja\\1.13.1+st.1\\bin;C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin;${env:PATH}",
+    "TEMP": "C:\\Temp\\c03d-build",
+    "TMP": "C:\\Temp\\c03d-build"
+  },
+  "terminal.integrated.env.windows": {
+    "PATH": "C:\\Users\\15K\\.vscode\\extensions\\stmicroelectronics.stm32cube-ide-build-cmake-1.46.0-win32-x64\\resources\\cube-cmake\\win32\\x86_64;C:\\Users\\15K\\.vscode\\extensions\\stmicroelectronics.stm32cube-ide-core-1.4.0-win32-x64\\resources\\binaries\\win32\\x86_64;C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\cmake\\4.0.1+st.3\\bin;C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\ninja\\1.13.1+st.1\\bin;C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin;${env:PATH}",
+    "TEMP": "C:\\Temp\\c03d-build",
+    "TMP": "C:\\Temp\\c03d-build"
+  },
+  "cmake.preferredGenerators": [
+    "Ninja"
+  ],
+  "stm32cube-ide-clangd.path": "cube",
+  "stm32cube-ide-clangd.arguments": [
+    "starm-clangd",
+    "--query-driver=C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin\\arm-none-eabi-*"
+  ],
+  "stm32cube-ide-clangd.enableLinting": true,
+  "clangd.path": "C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\st-arm-clangd\\19.1.2+st.3\\bin\\starm-clangd.exe",
+  "clangd.arguments": [
+    "--query-driver=C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\gnu-tools-for-stm32\\14.3.1+st.2\\bin\\arm-none-eabi-*",
+    "--function-arg-placeholders=false"
+  ],
+  "editor.quickSuggestionsDelay": 300,
+  "editor.inlineSuggest.enabled": true,
+  "editor.renderValidationDecorations": "on",
+  "problems.visibility": true,
+  "errorLens.enabled": true,
+  "errorLens.problemRangeDecorationEnabled": true,
+  "errorLens.gutterIconsEnabled": true,
+  "cmake.configureSettings": {
+    "CMAKE_MAKE_PROGRAM": "C:\\Users\\15K\\AppData\\Local\\stm32cube\\bundles\\ninja\\1.13.1+st.1\\bin\\ninja.exe"
+  }
+}

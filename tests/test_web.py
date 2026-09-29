@@ -68,6 +68,20 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request('/api/state',headers={'X-Studio-Token':''})[0],403)
         self.assertEqual(self.request('/api/recording/unknown.csv')[0],400)
 
+    def test_servo_action_field_reaches_worker_without_collision(self):
+        self.connect()
+        code, result = self.action('servo', dict(servo_id=1, action=0, angle_deg=120.5))
+        self.assertEqual(code, 200)
+        self.wait_for(lambda: self.app.state.get('completed_id', 0) >= result['operation'])
+        self.assertEqual(self.app.state['completed_error'], '')
+        self.wait_for(lambda: abs(self.app.state['latest'][32]-120.51) < .01)
+        self.assertFalse(self.app.state['latest'][20])
+        code, result = self.action('servo', dict(servo_id=2, action=1, angle_deg=1))
+        self.assertEqual(code, 200)
+        self.wait_for(lambda: self.app.state.get('completed_id', 0) >= result['operation'])
+        self.assertTrue(self.app.state['completed_error'])
+        self.assertEqual(self.app.state['latest'][33], 90)
+
     def test_owner_validation_and_command_errors(self):
         self.assertEqual(self.action('stop')[0],400)
         self.connect()

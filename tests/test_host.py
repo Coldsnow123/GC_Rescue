@@ -94,7 +94,7 @@ class ProtocolTests(unittest.TestCase):
         stream=b''.join(b'noise'+telemetry(sample=i) for i in range(300));frames=[]
         while stream:
             count=rng.randrange(1,201);frames.extend(decoder.feed(stream[:count]));stream=stream[count:]
-            self.assertLess(len(decoder.buffer),132)
+            self.assertLess(len(decoder.buffer),164)
         self.assertEqual([int(v[30]) for v in frames],list(range(300)))
         self.assertEqual(frames[-1][28:30],(3030.0,1.0))
         self.assertEqual(len(telemetry()),132)

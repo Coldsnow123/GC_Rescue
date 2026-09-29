@@ -1,0 +1,12 @@
+[
+    {
+        "key": "ctrl+alt+shift+w",
+        "command": "errorLens.toggleWarning",
+        "when": "editorTextFocus && (editorLangId == c || editorLangId == cpp)"
+    },
+    {
+        "key": "ctrl+alt+shift+l",
+        "command": "errorLens.toggle",
+        "when": "editorTextFocus && (editorLangId == c || editorLangId == cpp)"
+    }
+]

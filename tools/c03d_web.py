@@ -130,6 +130,8 @@ class Studio:
                             period=float(args['period']), duration=float(args['duration']))
                 if args['command'] == 9:
                     args['max_rpm'] = maximum
+            elif action == 'servo':
+                args = dict(servo_id=args['servo_id'], servo_action=args['action'], angle_deg=float(args.get('angle_deg', 0)))
             elif action == 'pi':
                 args = dict(kp=float(args['kp']), ki=float(args['ki']))
             elif action == 'record':
@@ -175,10 +177,10 @@ class Studio:
             def do_GET(self):
                 from urllib.parse import urlsplit,parse_qs
                 path=urlsplit(self.path).path
-                if path in ('/','/app.css','/app.js'):
+                if path in ('/','/app.css','/app.js','/waveform.js'):
                     if self.headers.get('Host')!=f'127.0.0.1:{studio.port}':return self.reply({'error':'host'},403)
-                    file=WEB/({'/':'index.html','/app.css':'app.css','/app.js':'app.js'}[path])
-                    kind={'/':'text/html','/app.css':'text/css','/app.js':'text/javascript'}[path]
+                    file=WEB/({'/':'index.html','/app.css':'app.css','/app.js':'app.js','/waveform.js':'waveform.js'}[path])
+                    kind={'/':'text/html','/app.css':'text/css','/app.js':'text/javascript','/waveform.js':'text/javascript'}[path]
                     return self.reply(file.read_bytes(),kind=kind+'; charset=utf-8')
                 if not self.authorized():return self.reply({'error':'请从Python启动器打开页面'},403)
                 try:

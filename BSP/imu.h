@@ -65,6 +65,7 @@ extern IMU_Data imu;
 /* 初始化 ICM20948：唤醒、配置量程和 DLPF、验证 WHO_AM_I
  * 返回 1 = 成功, 0 = 失败（WHO_AM_I 不匹配或 I2C 通信异常） */
 uint8_t IMU_Init(void);
+uint8_t IMU_IsReady(void); /* 已初始化且最近一次读取成功；不代表轴角/惯导定位准确。 */
 
 /* 读取 6 轴原始数据 (accel + gyro)，转换为物理量存入 imu 结构
  * 返回 1 = 成功, 0 = I2C 通信失败（保留上一帧数据） */

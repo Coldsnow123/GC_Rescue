@@ -24,12 +24,12 @@ from c03d_console import ConsoleEngine
 ROOT = Path(__file__).resolve().parents[1]
 COLORS = ["#087f8c", "#d17016", "#5970c7", "#c64b77", "#269873", "#9058b4"]
 UNITS = (["rpm"]*4+["g"]*3+["°/s"]*3+["°"]*3+["m"]*2+["m/s"]*2+
-         ["°", "°/s", "s"]+[""]*12)
+         ["°", "°/s", "s"]+[""]*12+["°","°","μs","μs","°","°","",""])
 ZH = ("A轮实际转速", "B轮实际转速", "A轮目标转速", "B轮目标转速",
       "加速度 X", "加速度 Y", "加速度 Z", "陀螺仪 X", "陀螺仪 Y", "陀螺仪 Z",
       "俯仰 pitch", "横滚 roll", "陀螺积分 yaw", "惯导 X", "惯导 Y", "惯导 Vx", "惯导 Vy",
       "惯导航向", "惯导角速度", "板端运行时间", "控制使能", "ACK序号", "ACK命令", "ACK状态",
-      "板端接收错误/丢弃", "RX丢弃字节", "TX跳帧", "串口编号", "魔数", "上行版本", "遥测序号", "状态位")
+      "板端接收错误/丢弃", "RX丢弃字节", "TX跳帧", "串口编号", "魔数", "上行版本", "遥测序号", "状态位", "摄像头目标", "套圈目标", "摄像头脉宽", "套圈脉宽", "摄像头最大角度", "套圈最大角度", "摄像头动作", "套圈动作")
 STYLE = """
 QMainWindow, QWidget {background:#f3f6f8; color:#233545; font-family:'Microsoft YaHei UI','Noto Sans CJK SC','Segoe UI'; font-size:13px;}
 QLabel#title {font-size:25px; font-weight:700; color:#163346;}
@@ -119,7 +119,7 @@ class Plot(QWidget):
             end = data[-1][0]
             data = [v for v in data if v[0] >= end-self.seconds]
         if self.xy:
-            valid = [(v[13], v[14]) for _, v in data if not int(v[31]) & 1]
+            valid = [(v[13], v[14]) for _, v in data if not int(v[31]) & 33]
             xs, ys = ([v[0] for v in valid] or [0]), ([v[1] for v in valid] or [0])
             span = max(.2, max(xs)-min(xs), max(ys)-min(ys))*1.25
             cx, cy = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
@@ -128,7 +128,7 @@ class Plot(QWidget):
             yspan = span*max(1, box.height()/box.width())
             xmin, xmax, ymin, ymax = cx-xspan/2, cx+xspan/2, cy-yspan/2, cy+yspan/2
         else:
-            allv = [v[c] for _, v in data for c in self.channels if not int(v[31]) & 1]
+            allv = [v[c] for _, v in data for c in self.channels if not (int(v[31]) & 1 or (4 <= c <= 18 and int(v[31]) & 32))]
             ymin, ymax = min(allv or [-1]), max(allv or [1])
             margin = max((ymax-ymin)*.15, .1)
             ymin, ymax = ymin-margin, ymax+margin
@@ -154,7 +154,7 @@ class Plot(QWidget):
             for j,c in enumerate(curves):
                 path, first = QPainterPath(), True
                 for t,v in data:
-                    if int(v[31]) & 1:
+                    if int(v[31]) & 1 or (int(v[31]) & 32 and (self.xy or 4 <= c <= 18)):
                         first = True
                         continue
                     pt = point(v[13],v[14]) if self.xy else point(t-data[-1][0],v[c])
@@ -311,7 +311,7 @@ class MainWindow(QMainWindow):
         self.window_seconds.currentIndexChanged.connect(self.set_plot_window);controls.addWidget(self.window_seconds)
         controls.addWidget(button("清空曲线",self.clear_plots));controls.addStretch()
         self.record_btn=button("开始CSV记录",self.record);controls.addWidget(self.record_btn)
-        v.addLayout(controls);self.record_label=label("未记录 · CSV包含主机时间和32路原始通道");v.addWidget(self.record_label)
+        v.addLayout(controls);self.record_label=label("未记录 · CSV包含主机时间和32/40路原始通道");v.addWidget(self.record_label)
         self.tabs.addTab(overview,"轮速与控制")
         imu=QWidget();v=QVBoxLayout(imu)
         self.imu_mode=QComboBox();self.imu_mode.addItems(["姿态：pitch / roll / yaw","陀螺仪：gx / gy / gz","加速度：ax / ay / az"])
@@ -325,7 +325,7 @@ class MainWindow(QMainWindow):
         self.nav_values=label("等待惯导数据");v.addWidget(self.nav_values)
         tip=label("当前x/y来自惯导积分，尚未融合可靠定位；存在轴向、固定dt和漂移限制。不能直接把这条轨迹当比赛定位结果。","notice")
         tip.setWordWrap(True);v.addWidget(tip);self.tabs.addTab(nav,"惯导轨迹")
-        self.table=QTableWidget(32,5);self.table.setHorizontalHeaderLabels(["通道","含义","字段名","数值","单位"])
+        self.table=QTableWidget(len(h.CHANNEL_NAMES),5);self.table.setHorizontalHeaderLabels(["通道","含义","字段名","数值","单位"])
         self.table.verticalHeader().hide();self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         for i,name in enumerate(h.CHANNEL_NAMES):
@@ -333,7 +333,7 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i,j,QTableWidgetItem(value))
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
-        self.tabs.addTab(self.table,"32路遥测")
+        self.tabs.addTab(self.table,"32/40路遥测")
         diagnostics=QWidget();v=QVBoxLayout(diagnostics)
         self.stats=label("连接后显示链路统计");self.stats.setWordWrap(True);v.addWidget(self.stats)
         self.ack_label=label("ACK：尚无应答");self.ack_label.setWordWrap(True);v.addWidget(self.ack_label)
@@ -344,7 +344,7 @@ class MainWindow(QMainWindow):
         self.logs=QPlainTextEdit();self.logs.setReadOnly(True);self.logs.document().setMaximumBlockCount(1200);v.addWidget(self.logs,1)
         self.tabs.addTab(diagnostics,"协议与日志")
         help_page=QWidget();v=QVBoxLayout(help_page)
-        help_text=label("操作顺序\n\n1. 选择正确端口与波特率，连接后检查32路遥测。\n2. 选择速度、PWM或位置环；位置环输入相对距离m和速度上限rpm。\n3. 确认轮子安全后，点击「使能并开始控制」。\n4. 修改目标后点击「应用目标」；Esc / F12立即发STOP。\n5. 控制结束、失联或程序退出后，需要手动重新使能。\n\n当前已实现\n\n速度、双轮浮点PWM、位置环、PI调参、查询、使能与停车。位置任务到位自动停车，最长30秒；新行程先停车再开始。\n\n尚未接入固件的业务\n\n航向目标、LED、蜂鸣器。界面不发送不存在的命令。\n\n比赛分工\n\n鲁班猫负责自主任务决策；本界面用于开发调试，不是比赛中的遥控入口。\n上行JustFloat不带CRC；软件STOP和看门狗不能替代硬件急停。")
+        help_text=label("操作顺序\n\n1. 选择正确端口与波特率，连接后检查32/40路遥测。\n2. 选择速度、PWM或位置环；位置环输入相对距离m和速度上限rpm。\n3. 确认轮子安全后，点击「使能并开始控制」。\n4. 修改目标后点击「应用目标」；Esc / F12立即发STOP。\n5. 控制结束、失联或程序退出后，需要手动重新使能。\n\n当前已实现\n\n速度、双轮浮点PWM、位置环、PI调参、查询、使能与停车。位置任务到位自动停车，最长30秒；新行程先停车再开始。\n\n尚未接入固件的业务\n\n航向目标、LED、蜂鸣器。界面不发送不存在的命令。\n\n比赛分工\n\n鲁班猫负责自主任务决策；本界面用于开发调试，不是比赛中的遥控入口。\n上行JustFloat不带CRC；软件STOP和看门狗不能替代硬件急停。")
         help_text.setWordWrap(True);help_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(help_text);v.addStretch();v.addWidget(button("查看详细使用说明",self.open_manual));self.tabs.addTab(help_page,"使用说明")
         self.plots=[self.speed_plot,self.imu_plot,self.nav_plot]
@@ -574,28 +574,31 @@ class MainWindow(QMainWindow):
             for i,hint in enumerate(self.metric_mps):hint.setText(f"{h.rpm_to_mps(values[i]):.4f} m/s")
             self.metrics[2].setText("到位" if int(values[31])&24==24 else "使能" if values[20] else "停机")
             self.metrics[3].setText(f"{s['age']*1000:.0f}")
-            for i,value in enumerate(values):
-                self.table.item(i,3).setText(f"{value:.5g}" if i<20 else f"{value:g}")
+            for i in range(len(h.CHANNEL_NAMES)):
+                self.table.item(i,3).setText(f"{values[i]:.5g}" if i<len(values) else "—")
             flags=int(values[31])
             self.motion_label.setText(f"板端模式：{'距离到位' if flags&24==24 else '距离环' if flags&8 else '直接PWM' if flags&4 else '速度闭环'}   |   运行 {values[19]:.2f} s   |   "
-                f"{'数值异常 ' if flags&1 else ''}{'超时锁止 ' if flags&2 else ''}  会话：{s.get('session') or '无'}")
+                f"{'数值异常 ' if flags&1 else ''}{'超时锁止 ' if flags&2 else ''}{'IMU不可用 ' if flags&32 else ''}  会话：{s.get('session') or '无'}")
             self.imu_values.setText(f"加速度 / g     X {values[4]:.4f}    Y {values[5]:.4f}    Z {values[6]:.4f}\n"
                 f"陀螺 / °/s      X {values[7]:.3f}    Y {values[8]:.3f}    Z {values[9]:.3f}\n"
                 f"姿态 / °        pitch {values[10]:.2f}    roll {values[11]:.2f}    yaw {values[12]:.2f}")
             self.nav_values.setText(f"X {values[13]:.4f} m   Y {values[14]:.4f} m   |   Vx {values[15]:.4f}   Vy {values[16]:.4f} m/s   |   yaw {values[17]:.2f}°")
+            if flags & 32:
+                self.imu_values.setText("IMU不可用：初始化或最近读取失败")
+                self.nav_values.setText("惯导不可用：IMU异常")
             self.ack_label.setText(f"ACK  seq={int(values[21])}   cmd={int(values[22])}   status={int(values[23])}  "
                 +h.STATUS_NAMES.get(int(values[23]),'尚无应答')+f"   |   板端 RX丢弃={values[25]:g} / TX跳帧={values[26]:g}")
         else:
             for value in self.metrics:value.setText('—')
             for value in self.metric_mps:value.setText('— m/s')
-            for i in range(32):self.table.item(i,3).setText('—')
+            for i in range(len(h.CHANNEL_NAMES)):self.table.item(i,3).setText('—')
         if s:
             self.event_log_label.setText(s.get('event_log_error') or "事件自动保存："+s.get('event_log_path','未启用'))
             self.stats.setText(f"RX {s['rx_frames']}帧 / {s['rx_bytes']}B   TX {s['tx_frames']}帧 / {s['tx_bytes']}B   "
                 f"平均 {s['fps']:.1f} Hz\n遥测序号间隙 {s['gaps']}（含板端跳帧）  主机解析丢弃 {s['discarded']}B")
             if self.hex_view.toPlainText()!=s['last_tx']:self.hex_view.setPlainText(s['last_tx'])
             self.record_btn.setText('结束CSV记录' if s['record_path'] else '开始CSV记录')
-            self.record_label.setText(f"记录中：{s['record_rows']}帧  {s['record_path']}" if s['record_path'] else '未记录 · CSV包含主机时间和32路原始通道')
+            self.record_label.setText(f"记录中：{s['record_rows']}帧  {s['record_path']}" if s['record_path'] else '未记录 · CSV包含主机时间和32/40路原始通道')
             self.statusBar().showMessage(f"{s.get('endpoint') or '未连接'}   |   {s.get('state')}   |   本工具用于开发调试；Esc / F12停车")
         self.refresh_controls()
         self.draw_tick+=1

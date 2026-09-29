@@ -45,7 +45,7 @@ function updateTargetHint(){
   const percent=id=>{const raw=$(id).value,v=Number(raw);return raw.trim()&&Number.isFinite(v)&&v>=0&&v<=1000?`${Number((v/10).toFixed(4))}%`:'数值无效';};
   text('limit-hint',`输入单位：千分比（0～1000）。A = ${percent('target-a')} · B = ${percent('target-b')}；90 = 9%，900 = 90%。仅正向输出。`);
 }
-function clearHistory(){samples=[];paused=null;text('pause','暂停显示');}
+function clearHistory(){samples=[];paused=null;text('pause','暂停显示');speedWaveform.reset();imuWaveform.reset();}
 function connection(demo){clearHistory();$('safe').checked=false;const args={port:$('port').value.trim(),baud:Number($('baud').value),ttl:Number($('ttl').value),demo};localStorage.setItem('c03d-connection',JSON.stringify(args));act('connect',args);}
 let scanBusy=false,knownPorts=[],portsLoaded=false;
 function syncPortSelection(){
@@ -91,6 +91,16 @@ function render(){
   $('zero').disabled=!available||!connected;
   for(const id of ['speed-mode','pwm-mode','position-mode'])$(id).disabled=!available||!!state.controlling;
   text('start',mode===9?'▷　开始本次行程':'▷　使能并开始');text('zero',mode===9?'停止本次行程':'归零目标');
+  const servoSupported = v?.length === 40 && v[29] === 2;
+  const servoReady = available && fresh && servoSupported && !state.controlling && !v?.[20];
+  document.querySelectorAll('[data-servo]').forEach(button => button.disabled = !servoReady);
+  for (const id of [1, 2]) {
+    $('servo-angle-'+id).disabled = $('servo-slider-'+id).disabled = !servoReady;
+    text('servo-feedback-'+id, servoSupported
+      ? `目标 ${fmt(v[31+id],2)}° · 目标脉宽 ${fmt(v[33+id],0)} μs · ${['指定角度','抬起','降落','归中'][v[37+id]] || '未知动作'}`
+      : '目标 — ° · 目标脉宽 — μs');
+  }
+  text('servo-note', !connected ? '连接设备或离线体验后可用。' : !servoSupported ? '当前固件没有舵机遥测，请烧录新版固件。' : !fresh ? '遥测超时，暂停接受舵机操作。' : state.controlling || v?.[20] ? '车轮运行中：请先停车，再进行舵机调试。' : '可以调试。每次操作等待应答，不会使能车轮。');
   const task=state.position_task;
   $('position-result').classList.toggle('hidden',mode!==9&&!task);
   text('position-status',task?`${state.demo?'模拟 · ':''}${task.status} · 任务 ${task.task_id}`:'等待开始');
@@ -103,16 +113,21 @@ function render(){
   text('age',connected&&state.age!==null?fmt(state.age*1000,0):'—');text('fps',connected?`${fmt(state.fps,0)} 帧/秒`:'等待遥测');
   text('endpoint',state.endpoint||'暂无连接');text('uptime',v?new Date(v[19]*1000).toISOString().slice(11,19):'00:00:00');
   const ack=v?`SEQ ${v[21]} · CMD ${v[22]} · STATUS ${v[23]}`:'尚无应答';text('ack-short',ack);text('ack-full',`ACK：${ack}`);text('last-tx',state.last_tx||'等待命令');
-  text('record',state.record_path?'结束并保存':'开始记录');text('record-state',state.record_path?`正在记录 · ${state.record_rows} 帧 · CSV`:'CSV 保留时间戳与全部 32 路遥测。');
+  text('record',state.record_path?'结束并保存':'开始记录');text('record-state',state.record_path?`正在记录 · ${state.record_rows} 帧 · CSV`:'CSV 保留时间戳与全部遥测通道。');
   text('plot-caption',paused?'Ⅱ 显示已暂停 · 控制与记录继续':fresh?'● 实时遥测 · '+(state.demo?'模拟数据':'设备数据'):'● 等待有效遥测');$('chart-empty').classList.toggle('hidden',samples.length>0);
   text('footer-status',ended?'后台已退出':`${owns?'本页可操作':'监视模式'} · ${state.state||'准备中'}`);
   if(working)text('command-feedback','正在处理，请等待命令应答…');
   text('link-stats',`RX ${state.rx_frames||0} 帧 / ${state.rx_bytes||0} B　　TX ${state.tx_frames||0} 帧 / ${state.tx_bytes||0} B　　序号间隙 ${state.gaps||0}　　解析丢弃 ${state.discarded||0} B　　会话 ${state.session??'无'}`);
   text('event-log-path',state.event_log_error|| (state.event_log_path?`事件自动保存：${state.event_log_path}`:'事件日志尚未启用；请重启上位机后台'));
-  const channels=state.channels||[];if($('telemetry').children.length!==channels.length){$('telemetry').replaceChildren(...channels.map((name,i)=>{const tr=document.createElement('tr');for(const value of [String(i).padStart(2,'0'),name,'—']){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));}
-  Array.from($('telemetry').children).forEach((tr,i)=>{tr.lastChild.textContent=v?Number(v[i]).toPrecision(6):'—';tr.hidden=!`${i} ${channels[i]}`.toLowerCase().includes($('filter').value.toLowerCase());});
+  const channels=(state.channels||[]).slice(0,v?.length||40);if($('telemetry').children.length!==channels.length){$('telemetry').replaceChildren(...channels.map((name,i)=>{const tr=document.createElement('tr');for(const value of [String(i).padStart(2,'0'),name,'—']){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));}
+  Array.from($('telemetry').children).forEach((tr,i)=>{tr.lastChild.textContent=Number.isFinite(v?.[i])?Number(v[i]).toPrecision(6):'—';tr.hidden=!`${i} ${channels[i]}`.toLowerCase().includes($('filter').value.toLowerCase());});
+  const imuUnavailable = v?.length === 40 && !!(v[31]&32);
+  text('imu-health', !connected ? '等待设备连接' : !fresh ? '遥测超时，无法判断IMU状态' : imuUnavailable ? 'IMU不可用：初始化或读取失败。串口、车轮和舵机调试仍可用，以下传感器/惯导数据不可作为有效测量。' : v?.length === 40 ? 'IMU最近一次读取成功' : '旧固件没有IMU状态字段');
+  $('imu-health').classList.toggle('banner', imuUnavailable);
+  text('device-sensor-health', imuUnavailable ? 'IMU不可用 · 不影响串口连接' : '');
+  $('device-sensor-health').classList.toggle('hidden', !imuUnavailable);
   const sensor=$('sensor-kind').value,indices=sensor==='pose'?[10,11,12]:sensor==='gyro'?[7,8,9]:[4,5,6],names=sensor==='pose'?['Pitch','Roll','Yaw']:['X','Y','Z'];
-  ['sensor-la','sensor-lb','sensor-lc'].forEach((id,i)=>text(id,names[i]));text('imu-values',names.map((n,i)=>`${n} ${fmt(v?.[indices[i]],3)}`).join('   /   '));text('nav-values',`X ${fmt(v?.[13],3)} m / Y ${fmt(v?.[14],3)} m`);
+  text('imu-values',imuUnavailable?'IMU不可用':names.map((n,i)=>`${n} ${fmt(v?.[indices[i]],3)}`).join('   /   '));text('nav-values',imuUnavailable?'惯导不可用（IMU异常）':`X ${fmt(v?.[13],3)} m / Y ${fmt(v?.[14],3)} m`);
   const files=state.recordings||[];if($('downloads').dataset.files!==files.join(',')){$('downloads').dataset.files=files.join(',');$('downloads').replaceChildren(...files.slice(-3).map(name=>{const b=document.createElement('button');b.textContent='↓ '+name;b.onclick=()=>downloadRecording(name);return b;}));}
 }
 async function poll(){
@@ -129,17 +144,46 @@ setInterval(async()=>{if(ended||!owns||document.hidden||heartbeatBusy)return;hea
 function download(data,name,type){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
 async function downloadRecording(name){try{const r=await fetch('/api/recording/'+encodeURIComponent(name),{headers:{'X-Studio-Token':token}});if(!r.ok)throw Error((await r.json()).error);download(await r.blob(),name,'text/csv');}catch(e){error(e.message);}}
 function canvasBase(id){const c=$(id),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(!r.width||!r.height)return null;c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);const ctx=c.getContext('2d');ctx.scale(dpr,dpr);ctx.font='10px Segoe UI, Microsoft YaHei';return [ctx,r.width,r.height];}
-function chart(id,indices){
-  const base=canvasBase(id);if(!base)return;const [ctx,w,h]=base,data=paused||samples,windowS=Number($('time-window').value),end=data.at(-1)?.[1]||0,begin=end-windowS,shown=data.filter(s=>s[1]>=begin),left=43,right=w-14,top=16,bottom=h-29;
-  const values=shown.flatMap(s=>indices.map(i=>s[2][i])).filter(Number.isFinite);let lo=Math.min(0,...values),hi=Math.max(1,...values),pad=Math.max(1,(hi-lo)*.12);lo-=pad;hi+=pad;
-  const x=t=>left+(t-begin)/windowS*(right-left),y=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);
-  ctx.lineWidth=1;ctx.strokeStyle='#eaf0eb';ctx.fillStyle='#94a499';for(let i=0;i<5;i++){const yy=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(right,yy);ctx.stroke();ctx.textAlign='right';ctx.fillText(((hi-(hi-lo)*i/4)).toFixed(hi-lo<10?1:0),left-8,yy+3);}
-  for(let i=0;i<5;i++){ctx.textAlign='center';ctx.fillText(`${Math.round(-windowS+windowS*i/4)}s`,left+(right-left)*i/4,h-8);}
-  const colors=['#188775','#cd8a48','#7da4ad','#b9a77e'];ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();indices.forEach((index,n)=>{ctx.strokeStyle=colors[n];ctx.lineWidth=n<2?1.9:1.2;ctx.setLineDash(n>1&&id==='speed-chart'?[5,4]:[]);ctx.beginPath();let open=false;for(const s of shown){const v=s[2][index];if(!Number.isFinite(v)||(s[2][31]&1)){open=false;continue;}if(open)ctx.lineTo(x(s[1]),y(v));else ctx.moveTo(x(s[1]),y(v));open=true;}ctx.stroke();});ctx.restore();
+// 两张时序图共享交互组件；不参与串口命令发送。
+const waveColors = ['#188775', '#c37732', '#487bc1', '#a75683'];
+function waveChannels(indices, names, targets = false) {
+  return indices.map((index, i) => ({index, name: names[i], color: waveColors[i], dashed: targets && i > 1}));
 }
-function trajectory(){const base=canvasBase('nav-chart');if(!base)return;const [ctx,w,h]=base,data=(paused||samples).filter(s=>!(s[2][31]&1)).map(s=>[s[2][13],s[2][14]]).filter(p=>p.every(Number.isFinite));const xs=data.map(p=>p[0]),ys=data.map(p=>p[1]),xmin=Math.min(0,...xs),xmax=Math.max(.1,...xs),ymin=Math.min(0,...ys),ymax=Math.max(.1,...ys),scale=Math.min((w-80)/(xmax-xmin||1),(h-70)/(ymax-ymin||1))*.85,cx=(xmin+xmax)/2,cy=(ymin+ymax)/2,x=v=>w/2+(v-cx)*scale,y=v=>h/2-(v-cy)*scale;ctx.strokeStyle='#e7eeea';ctx.fillStyle='#95a59a';for(let i=1;i<6;i++){ctx.beginPath();ctx.moveTo(35,h*i/6);ctx.lineTo(w-15,h*i/6);ctx.stroke();}ctx.fillText(`X ${fmt(xmin,2)} … ${fmt(xmax,2)} m · Y ${fmt(ymin,2)} … ${fmt(ymax,2)} m`,35,h-8);ctx.strokeStyle='#198675';ctx.lineWidth=2;ctx.beginPath();data.forEach((p,i)=>i?ctx.lineTo(x(p[0]),y(p[1])):ctx.moveTo(x(p[0]),y(p[1])));ctx.stroke();if(data.length){const p=data.at(-1);ctx.fillStyle='#198675';ctx.beginPath();ctx.arc(x(p[0]),y(p[1]),4,0,Math.PI*2);ctx.fill();}}
-function draw(now){if(ended)return;if(now-lastDraw>100&&!document.hidden){lastDraw=now;if(page==='overview')chart('speed-chart',[0,1,2,3]);if(page==='sensors'){chart('imu-chart',$('sensor-kind').value==='pose'?[10,11,12]:$('sensor-kind').value==='gyro'?[7,8,9]:[4,5,6]);trajectory();}}requestAnimationFrame(draw);}
+function resumeDisplay() {
+  paused = null;
+  text('pause', '暂停显示');
+}
+const speedWaveform = new Waveform($('speed-chart'), {
+  source: () => paused || samples,
+  channels: waveChannels([0, 1, 2, 3], ['A 实测', 'B 实测', 'A 目标', 'B 目标'], true),
+  unit: 'rpm', onLive: resumeDisplay
+});
+const imuWaveform = new Waveform($('imu-chart'), {
+  source: () => paused || samples,
+  channels: waveChannels([10, 11, 12], ['Pitch', 'Roll', 'Yaw']),
+  unit: '°', onLive: resumeDisplay
+});
+$('sensor-kind').onchange = () => {
+  const kind = $('sensor-kind').value;
+  const indices = kind === 'pose' ? [10, 11, 12] : kind === 'gyro' ? [7, 8, 9] : [4, 5, 6];
+  imuWaveform.setChannels(waveChannels(indices, kind === 'pose' ? ['Pitch', 'Roll', 'Yaw'] : ['X', 'Y', 'Z']), kind === 'pose' ? '°' : kind === 'gyro' ? '°/s' : 'g');
+};
+$('speed-unit').onchange = () => speedWaveform.setUnit($('speed-unit').value, $('speed-unit').value === 'm/s' ? rpmToMps(1) : 1);
+$('time-window').onchange = () => {
+  speedWaveform.defaultSpan = Number($('time-window').value);
+  speedWaveform.live();
+};
+function trajectory(){const base=canvasBase('nav-chart');if(!base)return;const [ctx,w,h]=base,data=(paused||samples).filter(s=>!(s[2][31]&33)).map(s=>[s[2][13],s[2][14]]).filter(p=>p.every(Number.isFinite));const xs=data.map(p=>p[0]),ys=data.map(p=>p[1]),xmin=Math.min(0,...xs),xmax=Math.max(.1,...xs),ymin=Math.min(0,...ys),ymax=Math.max(.1,...ys),scale=Math.min((w-80)/(xmax-xmin||1),(h-70)/(ymax-ymin||1))*.85,cx=(xmin+xmax)/2,cy=(ymin+ymax)/2,x=v=>w/2+(v-cx)*scale,y=v=>h/2-(v-cy)*scale;ctx.strokeStyle='#e7eeea';ctx.fillStyle='#95a59a';for(let i=1;i<6;i++){ctx.beginPath();ctx.moveTo(35,h*i/6);ctx.lineTo(w-15,h*i/6);ctx.stroke();}ctx.fillText(`X ${fmt(xmin,2)} … ${fmt(xmax,2)} m · Y ${fmt(ymin,2)} … ${fmt(ymax,2)} m`,35,h-8);ctx.strokeStyle='#198675';ctx.lineWidth=2;ctx.beginPath();data.forEach((p,i)=>i?ctx.lineTo(x(p[0]),y(p[1])):ctx.moveTo(x(p[0]),y(p[1])));ctx.stroke();if(data.length){const p=data.at(-1);ctx.fillStyle='#198675';ctx.beginPath();ctx.arc(x(p[0]),y(p[1]),4,0,Math.PI*2);ctx.fill();}}
+function draw(now){if(ended)return;if(now-lastDraw>100&&!document.hidden){lastDraw=now;if(page==='overview')speedWaveform.draw();if(page==='sensors'){imuWaveform.draw();trajectory();}}requestAnimationFrame(draw);}
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.querySelectorAll('[data-page]').forEach(e=>e.classList.toggle('active',e===b));document.querySelectorAll('.page').forEach(e=>e.classList.toggle('active',e.id==='page-'+page));text('page-name',b.childNodes[1].textContent);window.scrollTo(0,0);});
+for (const id of [1, 2]) {
+  $('servo-angle-'+id).oninput = () => { const value=Number($('servo-angle-'+id).value); if(Number.isFinite(value)&&value>=0&&value<=180) $('servo-slider-'+id).value=value; };
+  $('servo-slider-'+id).oninput = () => { $('servo-angle-'+id).value=$('servo-slider-'+id).value; };
+}
+document.querySelectorAll('[data-servo]').forEach(button => button.onclick = () => attempt(() => {
+  const id=Number(button.dataset.servo), action=Number(button.dataset.action);
+  act('servo', {servo_id:id, action, angle_deg:action===0?number('servo-angle-'+id,0,180):0});
+}));
 $('connect').onclick=()=>connection(false);$('demo').onclick=()=>connection(true);$('scan').onclick=()=>scan(true);$('disconnect').onclick=()=>{$('safe').checked=false;command('disconnect').catch(e=>error(e.message));};
 $('stop').onclick=stop;document.addEventListener('keydown',e=>{if(e.key==='Escape'&&owns){e.preventDefault();stop();}});
 $('port-select').onchange=()=>{if($('port-select').value)$('port').value=$('port-select').value;};$('port').oninput=syncPortSelection;
@@ -147,7 +191,7 @@ $('safe').onchange=render;$('speed-mode').onclick=()=>setMode(2);$('pwm-mode').o
 $('target-a').oninput=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;updateTargetHint();};$('target-b').oninput=updateTargetHint;$('link-wheels').onchange=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;updateTargetHint();};
 $('start').onclick=()=>attempt(()=>act('start',target()));$('apply').onclick=()=>attempt(()=>act('apply',target()));$('zero').onclick=()=>{if(mode===9){stop();return;} $('target-a').value=$('target-b').value=0;updateTargetHint();if(state.controlling)attempt(()=>act('apply',target()));else notify('目标已归零，尚未启动');};
 $('write-pi').onclick=()=>attempt(()=>act('pi',{kp:number('kp',0,100),ki:number('ki',0,100)}));$('hello').onclick=()=>act('hello');$('query').onclick=()=>act('status');$('record').onclick=()=>act(state.record_path?'record_stop':'record');
-$('pause').onclick=()=>{paused=paused?null:samples.slice();text('pause',paused?'继续显示':'暂停显示');render();};$('clear').onclick=()=>{clearHistory();render();};$('filter').oninput=render;
+$('pause').onclick=()=>{if(paused){speedWaveform.live();imuWaveform.live();}else{paused=samples.slice();speedWaveform.freeze();imuWaveform.freeze();}text('pause',paused?'继续显示':'暂停显示');render();};$('clear').onclick=()=>{clearHistory();render();};$('filter').oninput=render;
 $('export-log').onclick=()=>download(logLines.join('\n'),'c03d-events.txt','text/plain;charset=utf-8');
 $('save-config').onclick=()=>attempt(()=>download(JSON.stringify({version:1,port:$('port').value,baud:Number($('baud').value),ttl:Number($('ttl').value),mode,...target(),kp:number('kp',0,100),ki:number('ki',0,100)},null,2),'c03d-config.json','application/json'));
 $('load-config').onclick=()=>$('config-file').click();$('config-file').onchange=async()=>{try{if(state.connected)throw Error('请先断开连接');const f=$('config-file').files[0];if(!f)return;if(f.size>8192)throw Error('配置文件过大');const c=JSON.parse(await f.text());if(c.version!==1||![2,7,9].includes(c.mode)||![115200,921600].includes(c.baud)||![150,250,400].includes(c.ttl)||typeof c.port!=='string')throw Error('配置格式无效');const ranges={a:[c.mode===9?-20:c.mode===2?-FLOAT32_MAX:0,c.mode===9?20:c.mode===2?FLOAT32_MAX:1000],b:[c.mode===9?-20:c.mode===2?-FLOAT32_MAX:0,c.mode===9?20:c.mode===2?FLOAT32_MAX:1000],...(c.mode===9?{max_rpm:[.001,FLOAT32_MAX]}:{}),kp:[0,100],ki:[0,100]};for(const [k,[a,b]] of Object.entries(ranges))if(!Number.isFinite(c[k])||c[k]<a||c[k]>b)throw Error('配置参数无效：'+k);if(![0,5,10,30].includes(c.duration)||![.01,.02,.05,.1].includes(c.period))throw Error('时长或周期无效');setMode(c.mode);for(const id of ['port','baud','ttl','kp','ki','duration','period'])$(id).value=c[id];$('target-a').value=c.a;$('target-b').value=c.b;if(c.mode===9)$('position-max').value=c.max_rpm;updateTargetHint();$('safe').checked=false;notify('配置已导入，未连接或运行');}catch(e){error(e.message);}finally{$('config-file').value='';}};

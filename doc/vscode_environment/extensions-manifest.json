@@ -1,0 +1,317 @@
+[
+  {
+    "id": "anthropic.claude-code",
+    "version": "2.1.283",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "eclipse-cdt.memory-inspector",
+    "version": "1.3.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "eclipse-cdt.serial-monitor",
+    "version": "2.0.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "github.github-vscode-theme",
+    "version": "6.3.5",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "halistahasahin.debug-inspector",
+    "version": "0.73.2",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "intellsmi.comment-translate",
+    "version": "3.1.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "josetr.cmake-language-support-vscode",
+    "version": "0.0.9",
+    "dependencies": [
+      "ms-dotnettools.vscode-dotnet-runtime"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "marus25.cortex-debug",
+    "version": "1.12.1",
+    "dependencies": [
+      "mcu-debug.debug-tracker-vscode",
+      "mcu-debug.memory-view",
+      "mcu-debug.rtos-views",
+      "mcu-debug.peripheral-viewer"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "mcu-debug.debug-tracker-vscode",
+    "version": "0.0.15",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "mcu-debug.memory-view",
+    "version": "0.0.29",
+    "dependencies": [
+      "mcu-debug.debug-tracker-vscode"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "mcu-debug.peripheral-viewer",
+    "version": "1.6.4",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "mcu-debug.rtos-views",
+    "version": "0.0.16",
+    "dependencies": [
+      "mcu-debug.debug-tracker-vscode"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "mhutchie.git-graph",
+    "version": "1.30.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "ms-ceintl.vscode-language-pack-zh-hans",
+    "version": "1.131.2026090407",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "ms-dotnettools.vscode-dotnet-runtime",
+    "version": "3.2.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "ms-python.python",
+    "version": "2026.4.0",
+    "dependencies": [],
+    "extensionPack": [
+      "ms-python.vscode-pylance",
+      "ms-python.debugpy",
+      "ms-python.vscode-python-envs"
+    ]
+  },
+  {
+    "id": "ms-vscode-remote.remote-ssh-edit",
+    "version": "0.87.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "ms-vscode-remote.remote-ssh",
+    "version": "0.128.0",
+    "dependencies": [],
+    "extensionPack": [
+      "ms-vscode-remote.remote-ssh-edit",
+      "ms-vscode.remote-explorer"
+    ]
+  },
+  {
+    "id": "ms-vscode.cmake-tools",
+    "version": "1.24.42",
+    "dependencies": [],
+    "extensionPack": [
+      "ms-vscode.cpp-devtools"
+    ]
+  },
+  {
+    "id": "ms-vscode.cpp-devtools",
+    "version": "0.6.18",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "ms-vscode.live-server",
+    "version": "0.4.20",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "ms-vscode.remote-explorer",
+    "version": "0.5.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "openai.chatgpt",
+    "version": "26.917.62051",
+    "dependencies": [
+      "openai.codex-audio"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "openai.codex-audio",
+    "version": "26.917.62051",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32-vscode-extension",
+    "version": "3.10.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-core"
+    ],
+    "extensionPack": [
+      "STMicroelectronics.stm32cube-ide-core",
+      "STMicroelectronics.stm32cube-ide-bundles-manager",
+      "STMicroelectronics.stm32cube-ide-build-cmake",
+      "STMicroelectronics.stm32cube-ide-build-analyzer",
+      "STMicroelectronics.stm32cube-ide-project-manager",
+      "STMicroelectronics.stm32cube-ide-debug-core",
+      "STMicroelectronics.stm32cube-ide-debug-generic-gdbserver",
+      "STMicroelectronics.stm32cube-ide-debug-stlink-gdbserver",
+      "STMicroelectronics.stm32cube-ide-debug-jlink-gdbserver",
+      "STMicroelectronics.stm32cube-ide-rtos",
+      "STMicroelectronics.stm32cube-ide-registers",
+      "STMicroelectronics.stm32cube-ide-clangd",
+      "eclipse-cdt.memory-inspector",
+      "eclipse-cdt.serial-monitor",
+      "ms-vscode.cmake-tools"
+    ]
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-build-analyzer",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-build-cmake",
+      "STMicroelectronics.stm32cube-ide-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-build-cmake",
+    "version": "1.46.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-bundles-manager",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-core",
+      "STMicroelectronics.stm32cube-ide-build-cmake"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-clangd",
+    "version": "1.0.6",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-build-cmake"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-core",
+    "version": "1.4.0",
+    "dependencies": [
+      "ms-vscode.cmake-tools"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-debug-core",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-core",
+      "STMicroelectronics.stm32cube-ide-build-cmake"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-debug-generic-gdbserver",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-debug-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-debug-jlink-gdbserver",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-debug-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-debug-stlink-gdbserver",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-debug-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-project-manager",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-registers",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-debug-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "stmicroelectronics.stm32cube-ide-rtos",
+    "version": "1.4.0",
+    "dependencies": [
+      "STMicroelectronics.stm32cube-ide-debug-core"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "tomoki1207.pdf",
+    "version": "1.2.2",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "usernamehw.errorlens",
+    "version": "3.29.0",
+    "dependencies": [],
+    "extensionPack": []
+  },
+  {
+    "id": "woshiren.openocd-tools",
+    "version": "0.2.0",
+    "dependencies": [
+      "ms-vscode.cmake-tools"
+    ],
+    "extensionPack": []
+  },
+  {
+    "id": "zixuanwang.linkerscript",
+    "version": "1.0.4",
+    "dependencies": [],
+    "extensionPack": []
+  }
+]

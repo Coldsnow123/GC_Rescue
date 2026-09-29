@@ -6,6 +6,7 @@
 #include "buzzer.h"
 #include "main.h"
 #include "uart_app.h"
+#include "duoji.h"
 
 uint8_t task_num;
 
@@ -26,6 +27,7 @@ static void ImuTask_Update(void)
 }
 
 static task_t scheduler_task[] = {
+    {Duoji_Process, 1, 0},
     {ImuTask_Update, 5, 0},
     {UartApp_Process, 1, 0},
     {buzzer_task,20,0}
