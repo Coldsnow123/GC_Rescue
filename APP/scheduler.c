@@ -7,6 +7,8 @@
 #include "main.h"
 #include "uart_app.h"
 #include "duoji.h"
+#include "speed_pi.h"
+#include <math.h>
 
 uint8_t task_num;
 
@@ -20,6 +22,7 @@ static void ImuTask_Update(void)
 {
     static uint32_t previous_update_ms;
     static uint8_t have_previous_update;
+    static uint8_t yaw_reference_lost; /* 丢采样/饱和后不能假称开机航向仍可靠，重启重建参考。 */
     uint32_t now_ms = HAL_GetTick();
     if (IMU_Update() != 0U) {
         float dt_s = have_previous_update ?
@@ -27,12 +30,18 @@ static void ImuTask_Update(void)
                      IMU_UPDATE_PERIOD_S;
         previous_update_ms = now_ms;
         have_previous_update = 1U;
+        if (dt_s > 0.05f || !isfinite(imu.gz) || fabsf(imu.gz) >= 245.0f) {
+            yaw_reference_lost = 1U;
+        }
         if (dt_s <= 0.0f || dt_s > 0.05f) { dt_s = IMU_UPDATE_PERIOD_S; }
         InertialNav_Update(imu.ax, imu.ay, imu.az,
                            imu.gx, imu.gy, -imu.gz,
                            ComplementaryFilter_GetPitch(), imu.roll,
                            dt_s);
         imu.yaw_gyro = InertialNav_GetYaw();
+        SpeedPI_UpdateYaw(imu.yaw_gyro, InertialNav_GetYawRate(), !yaw_reference_lost);
+    } else {
+        SpeedPI_UpdateYaw(0.0f, 0.0f, 0U);
     }
 }
 

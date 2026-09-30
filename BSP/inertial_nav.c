@@ -15,8 +15,10 @@ static float wheel_yaw_deg;
 
 static float WrapDegrees(float angle)
 {
-    while (angle > 180.0f) { angle -= 360.0f; }
-    while (angle <= -180.0f) { angle += 360.0f; }
+    if (!isfinite(angle)) { return NAN; }
+    angle = fmodf(angle, 360.0f);
+    if (angle > 180.0f) { angle -= 360.0f; }
+    if (angle <= -180.0f) { angle += 360.0f; }
     return angle;
 }
 

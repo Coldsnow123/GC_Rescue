@@ -26,26 +26,31 @@ async function stop(){
   try{await command('stop');text('command-feedback','停车请求已发送，请观察底盘反馈');}catch(e){error(e.message);}render();
 }
 function number(id,min,max){const raw=$(id).value,v=Number(raw);if(!raw.trim()||!Number.isFinite(v)||v<min||v>max)throw Error(`${$(id).closest('label')?.childNodes[0]?.textContent.trim()||id} 应在 ${min}～${max} 之间`);return v;}
-function target(){const min=mode===9?-20:mode===2?-FLOAT32_MAX:0,max=mode===9?20:mode===2?FLOAT32_MAX:1000;return {command:mode,a:number('target-a',min,max),b:number('target-b',min,max),period:number('period',.005,.1),duration:mode===9?30:number('duration',0,3600),...(mode===9?{max_rpm:number('position-max',.001,FLOAT32_MAX)}:{})};}
+function target(){if(mode===11)return {command:11,a:number('heading-angle',-180,180),b:0,max_rpm:number('heading-max',.001,100),relative:$('heading-reference').value==='relative',period:number('period',.005,.1),duration:30};const min=mode===9?-20:mode===2?-FLOAT32_MAX:0,max=mode===9?20:mode===2?FLOAT32_MAX:1000;return {command:mode,a:number('target-a',min,max),b:number('target-b',min,max),period:number('period',.005,.1),duration:mode===9?30:number('duration',0,3600),...(mode===9?{max_rpm:number('position-max',.001,FLOAT32_MAX)}:{})};}
 function attempt(fn){try{fn();}catch(e){error(e.message);}}
 function setMode(value){
   if(state.controlling)return;
   mode=value;const pwm=mode===7,position=mode===9;
-  for(const [id,n] of [['speed-mode',2],['pwm-mode',7],['position-mode',9]])$(id).classList.toggle('selected',mode===n);
+  for(const [id,n] of [['speed-mode',2],['pwm-mode',7],['position-mode',9],['heading-mode',11]])$(id).classList.toggle('selected',mode===n);
   text('target-unit',position?'双轮相对距离 · m':pwm?'双轮占空比 · 千分比':'双轮目标 · rpm');
   for(const id of ['target-a','target-b']){if(position||pwm){$(id).min=position?-20:0;$(id).max=position?20:1000;}else{$(id).removeAttribute('min');$(id).removeAttribute('max');}$(id).step=position?.001:.1;$(id).value=0;}
   document.querySelectorAll('.target-suffix').forEach(e=>e.textContent=position?'m':pwm?'‰':'rpm');
   $('position-options').classList.toggle('hidden',!position);$('duration').closest('label').classList.toggle('hidden',position);
+  $('heading-options').classList.toggle('hidden',mode!==11);
+  $('target-a').closest('.target-fields').classList.toggle('hidden',mode===11);
+  $('link-wheels').closest('label').classList.toggle('hidden',mode===11);
+  $('duration').closest('label').classList.toggle('hidden',position||mode===11);
   $('safe').checked=false;updateTargetHint();render();
 }
 function updateTargetHint(){
+  if(mode===11){text('target-unit','原地转向 · °');text('limit-hint','左转为正，右转为负。最短路径±180°，半圈统一右转。实际航向基于开机零点，非磁北。轮速上限100rpm对应当前陀螺量程。到位自动停车，最长30秒。');return;}
   for(const wheel of ['a','b']){const raw=$('target-'+wheel).value,v=Number(raw);text('target-mps-'+wheel,mode===9?'相对本次启动位置':mode===7?'PWM不能直接换算成m/s':raw.trim()&&Number.isFinite(v)?`${fmt(rpmToMps(v),4)} m/s`:'— m/s');}
   if(mode===9){text('limit-hint','正数前进，负数后退，0 保持零输出；每轮 ±20 m。到位自动停车，最长 30 秒；修改行程需先停车再开始。');text('position-max-mps',`${fmt(rpmToMps(Number($('position-max').value)),4)} m/s`);return;}
   if(mode!==7){text('limit-hint','速度目标不设幅度限制；A 接 MOTORA，B 接 MOTORD。');return;}
   const percent=id=>{const raw=$(id).value,v=Number(raw);return raw.trim()&&Number.isFinite(v)&&v>=0&&v<=1000?`${Number((v/10).toFixed(4))}%`:'数值无效';};
   text('limit-hint',`输入单位：千分比（0～1000）。A = ${percent('target-a')} · B = ${percent('target-b')}；90 = 9%，900 = 90%。仅正向输出。`);
 }
-function clearHistory(){samples=[];paused=null;text('pause','暂停显示');speedWaveform.reset();imuWaveform.reset();}
+function clearHistory(){samples=[];paused=null;text('pause','暂停显示');speedWaveform.reset();imuWaveform.reset();headingWaveform.reset();}
 function connection(demo){clearHistory();$('safe').checked=false;const args={port:$('port').value.trim(),baud:Number($('baud').value),ttl:Number($('ttl').value),demo};localStorage.setItem('c03d-connection',JSON.stringify(args));act('connect',args);}
 let scanBusy=false,knownPorts=[],portsLoaded=false;
 function syncPortSelection(){
@@ -87,11 +92,11 @@ function render(){
   // 写参数需要ACK等待，运行中避免打断固定周期目标下发。
   for(const id of ['write-pi','hello','query'])$(id).disabled||=!!state.controlling;
   $('start').disabled=!available||!fresh||state.controlling||!$('safe').checked||!!v?.[20];
-  $('apply').disabled=!available||!fresh||!state.controlling||mode===9||state.motion_command===9;
+  $('apply').disabled=!available||!fresh||!state.controlling||[9,11].includes(mode)||[9,11].includes(state.motion_command);
   $('zero').disabled=!available||!connected;
-  for(const id of ['speed-mode','pwm-mode','position-mode'])$(id).disabled=!available||!!state.controlling;
-  text('start',mode===9?'▷　开始本次行程':'▷　使能并开始');text('zero',mode===9?'停止本次行程':'归零目标');
-  const servoSupported = v?.length === 40 && v[29] === 2;
+  for(const id of ['speed-mode','pwm-mode','position-mode','heading-mode'])$(id).disabled=!available||!!state.controlling;
+  text('start',mode===11?'▷　开始本次转向':mode===9?'▷　开始本次行程':'▷　使能并开始');text('zero',[9,11].includes(mode)?'停止本次任务':'归零目标');
+  const servoSupported = v?.length >= 40 && [2,3].includes(v[29]);
   const servoReady = available && fresh && servoSupported && !state.controlling && !v?.[20];
   document.querySelectorAll('[data-servo]').forEach(button => button.disabled = !servoReady);
   for (const id of [1, 2]) {
@@ -101,15 +106,29 @@ function render(){
       : '目标 — ° · 目标脉宽 — μs');
   }
   text('servo-note', !connected ? '连接设备或离线体验后可用。' : !servoSupported ? '当前固件没有舵机遥测，请烧录新版固件。' : !fresh ? '遥测超时，暂停接受舵机操作。' : state.controlling || v?.[20] ? '车轮运行中：请先停车，再进行舵机调试。' : '可以调试。每次操作等待应答，不会使能车轮。');
+  const v3=v?.length===48 && v[29]===3;
+  const yawReady=v3 && v[45]<=50 && !(v[31]&33);
+  text('heading-actual',fresh&&yawReady?`${fmt(v[12],2)}°`:'— °');
+  text('heading-target',v3?`${fmt(v[40],2)}°`:'— °');
+  text('heading-error',v3?`${fmt(v[41],2)}°`:'— °');
+  const ht=state.position_task?.kind==='heading'?state.position_task:null;
+  text('heading-state',ht?ht.status:v3?['空闲','转向中','已到位'][v[42]]:'需新版固件');
+  text('heading-health',!fresh?'等待反馈':yawReady?`航向年龄 ${v[45]} ms`:'航向不可用：检查IMU；若丢采样或饱和，需重启重建零点');
+  text('heading-task-note',ht?`任务 ${ht.task_id} · ${ht.reason}`:'在运动控制区选择角度环，再设定转角。');
+  text('heading-gains-readback',v3?`板端 Kp=${fmt(v[46],3)}，Kd=${fmt(v[47],3)}；仅RAM，未实车整定。`:'新版固件可回读参数。');
+  $('heading-gains').disabled=!available||!fresh||!v3||!!state.controlling||!!v?.[20];
+  for(const id of ['buzzer-on','buzzer-off'])$(id).disabled=!available||!fresh||!v3;
+  text('buzzer-state',v3?(v[44]?'正在鸣叫':'已关闭'):'需新版固件');
+  if(mode===11)$('start').disabled||=!yawReady;
   const task=state.position_task;
-  $('position-result').classList.toggle('hidden',mode!==9&&!task);
+  $('position-result').classList.toggle('hidden',mode!==9&&task?.kind!=='position');
   text('position-status',task?`${state.demo?'模拟 · ':''}${task.status} · 任务 ${task.task_id}`:'等待开始');
   text('position-detail',task?`已下发 A ${fmt(task.a,3)} m / B ${fmt(task.b,3)} m · 上限 ${fmt(task.max_rpm)} rpm。${task.reason}`:'本次起点由下位机在接受指令时记录。');
   for(const id of ['exit','exit-help'])$(id).disabled=!owns||ended;
   text('mode-badge',connected?(state.demo?'离线模拟':'设备已连接'):'未连接');$('mode-badge').className='badge'+(connected?(state.demo?' demo':' live'):'');
   text('connection-title',connected?state.endpoint:'连接你的底盘');text('rpm-a',fmt(v?.[0]));text('rpm-b',fmt(v?.[1]));
   for(const [i,wheel] of ['a','b'].entries()){text('mps-'+wheel,v?`${fmt(rpmToMps(v[i]),4)} m/s`:'— m/s');const speedTarget=v&&!(v[31]&4);text('feedback-rpm-'+wheel,speedTarget?`${fmt(v[i+2])} rpm`:'— rpm');text('feedback-mps-'+wheel,speedTarget?`${fmt(rpmToMps(v[i+2]),4)} m/s`:'— m/s');}
-  text('armed',!connected?'待连接':!fresh?'反馈超时':v&&(v[31]&24)===24?'距离到位':v&&(v[31]&8)?'距离运行':state.controlling?'运行中':v?.[20]?'已使能':'已停机');text('control-state',state.state||'连接后不会自动转动');
+  text('armed',!connected?'待连接':!fresh?'反馈超时':v&&(v[31]&192)===192?'转向到位':v&&(v[31]&64)?'转向中':v&&(v[31]&24)===24?'距离到位':v&&(v[31]&8)?'距离运行':state.controlling?'运行中':v?.[20]?'已使能':'已停机');text('control-state',state.state||'连接后不会自动转动');
   text('age',connected&&state.age!==null?fmt(state.age*1000,0):'—');text('fps',connected?`${fmt(state.fps,0)} 帧/秒`:'等待遥测');
   text('endpoint',state.endpoint||'暂无连接');text('uptime',v?new Date(v[19]*1000).toISOString().slice(11,19):'00:00:00');
   const ack=v?`SEQ ${v[21]} · CMD ${v[22]} · STATUS ${v[23]}`:'尚无应答';text('ack-short',ack);text('ack-full',`ACK：${ack}`);text('last-tx',state.last_tx||'等待命令');
@@ -121,8 +140,8 @@ function render(){
   text('event-log-path',state.event_log_error|| (state.event_log_path?`事件自动保存：${state.event_log_path}`:'事件日志尚未启用；请重启上位机后台'));
   const channels=(state.channels||[]).slice(0,v?.length||40);if($('telemetry').children.length!==channels.length){$('telemetry').replaceChildren(...channels.map((name,i)=>{const tr=document.createElement('tr');for(const value of [String(i).padStart(2,'0'),name,'—']){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));}
   Array.from($('telemetry').children).forEach((tr,i)=>{tr.lastChild.textContent=Number.isFinite(v?.[i])?Number(v[i]).toPrecision(6):'—';tr.hidden=!`${i} ${channels[i]}`.toLowerCase().includes($('filter').value.toLowerCase());});
-  const imuUnavailable = v?.length === 40 && !!(v[31]&32);
-  text('imu-health', !connected ? '等待设备连接' : !fresh ? '遥测超时，无法判断IMU状态' : imuUnavailable ? 'IMU不可用：初始化或读取失败。串口、车轮和舵机调试仍可用，以下传感器/惯导数据不可作为有效测量。' : v?.length === 40 ? 'IMU最近一次读取成功' : '旧固件没有IMU状态字段');
+  const imuUnavailable = v?.length >= 40 && !!(v[31]&32);
+  text('imu-health', !connected ? '等待设备连接' : !fresh ? '遥测超时，无法判断IMU状态' : imuUnavailable ? 'IMU不可用：初始化或读取失败。串口、车轮和舵机调试仍可用，以下传感器/惯导数据不可作为有效测量。' : v?.length >= 40 ? 'IMU最近一次读取成功' : '旧固件没有IMU状态字段');
   $('imu-health').classList.toggle('banner', imuUnavailable);
   text('device-sensor-health', imuUnavailable ? 'IMU不可用 · 不影响串口连接' : '');
   $('device-sensor-health').classList.toggle('hidden', !imuUnavailable);
@@ -144,7 +163,7 @@ setInterval(async()=>{if(ended||!owns||document.hidden||heartbeatBusy)return;hea
 function download(data,name,type){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
 async function downloadRecording(name){try{const r=await fetch('/api/recording/'+encodeURIComponent(name),{headers:{'X-Studio-Token':token}});if(!r.ok)throw Error((await r.json()).error);download(await r.blob(),name,'text/csv');}catch(e){error(e.message);}}
 function canvasBase(id){const c=$(id),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(!r.width||!r.height)return null;c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);const ctx=c.getContext('2d');ctx.scale(dpr,dpr);ctx.font='10px Segoe UI, Microsoft YaHei';return [ctx,r.width,r.height];}
-// 两张时序图共享交互组件；不参与串口命令发送。
+// 时序图共享交互组件；不参与串口命令发送。
 const waveColors = ['#188775', '#c37732', '#487bc1', '#a75683'];
 function waveChannels(indices, names, targets = false) {
   return indices.map((index, i) => ({index, name: names[i], color: waveColors[i], dashed: targets && i > 1}));
@@ -158,6 +177,13 @@ const speedWaveform = new Waveform($('speed-chart'), {
   channels: waveChannels([0, 1, 2, 3], ['A 实测', 'B 实测', 'A 目标', 'B 目标'], true),
   unit: 'rpm', onLive: resumeDisplay
 });
+const headingWaveform = new Waveform($('heading-chart'), {
+ source:()=>paused||samples, channels:waveChannels([12,40],['实际航向','目标航向']),unit:'°',onLive:resumeDisplay
+});
+$('heading-mode').onclick=()=>setMode(11);
+$('heading-gains').onclick=()=>attempt(()=>act('heading_gains',{kp:number('heading-kp',.001,20),kd:number('heading-kd',0,5)}));
+$('buzzer-on').onclick=()=>attempt(()=>{const ms=number('buzzer-duration',1,10000);if(!Number.isInteger(ms))throw Error('时长须为整数ms');act('buzzer',{duration_ms:ms});});
+$('buzzer-off').onclick=()=>act('buzzer',{duration_ms:0});
 const imuWaveform = new Waveform($('imu-chart'), {
   source: () => paused || samples,
   channels: waveChannels([10, 11, 12], ['Pitch', 'Roll', 'Yaw']),
@@ -174,7 +200,7 @@ $('time-window').onchange = () => {
   speedWaveform.live();
 };
 function trajectory(){const base=canvasBase('nav-chart');if(!base)return;const [ctx,w,h]=base,data=(paused||samples).filter(s=>!(s[2][31]&33)).map(s=>[s[2][13],s[2][14]]).filter(p=>p.every(Number.isFinite));const xs=data.map(p=>p[0]),ys=data.map(p=>p[1]),xmin=Math.min(0,...xs),xmax=Math.max(.1,...xs),ymin=Math.min(0,...ys),ymax=Math.max(.1,...ys),scale=Math.min((w-80)/(xmax-xmin||1),(h-70)/(ymax-ymin||1))*.85,cx=(xmin+xmax)/2,cy=(ymin+ymax)/2,x=v=>w/2+(v-cx)*scale,y=v=>h/2-(v-cy)*scale;ctx.strokeStyle='#e7eeea';ctx.fillStyle='#95a59a';for(let i=1;i<6;i++){ctx.beginPath();ctx.moveTo(35,h*i/6);ctx.lineTo(w-15,h*i/6);ctx.stroke();}ctx.fillText(`X ${fmt(xmin,2)} … ${fmt(xmax,2)} m · Y ${fmt(ymin,2)} … ${fmt(ymax,2)} m`,35,h-8);ctx.strokeStyle='#198675';ctx.lineWidth=2;ctx.beginPath();data.forEach((p,i)=>i?ctx.lineTo(x(p[0]),y(p[1])):ctx.moveTo(x(p[0]),y(p[1])));ctx.stroke();if(data.length){const p=data.at(-1);ctx.fillStyle='#198675';ctx.beginPath();ctx.arc(x(p[0]),y(p[1]),4,0,Math.PI*2);ctx.fill();}}
-function draw(now){if(ended)return;if(now-lastDraw>100&&!document.hidden){lastDraw=now;if(page==='overview')speedWaveform.draw();if(page==='sensors'){imuWaveform.draw();trajectory();}}requestAnimationFrame(draw);}
+function draw(now){if(ended)return;if(now-lastDraw>100&&!document.hidden){lastDraw=now;if(page==='overview'){speedWaveform.draw();headingWaveform.draw();}if(page==='sensors'){imuWaveform.draw();trajectory();}}requestAnimationFrame(draw);}
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;document.querySelectorAll('[data-page]').forEach(e=>e.classList.toggle('active',e===b));document.querySelectorAll('.page').forEach(e=>e.classList.toggle('active',e.id==='page-'+page));text('page-name',b.childNodes[1].textContent);window.scrollTo(0,0);});
 for (const id of [1, 2]) {
   $('servo-angle-'+id).oninput = () => { const value=Number($('servo-angle-'+id).value); if(Number.isFinite(value)&&value>=0&&value<=180) $('servo-slider-'+id).value=value; };
@@ -189,12 +215,12 @@ $('stop').onclick=stop;document.addEventListener('keydown',e=>{if(e.key==='Escap
 $('port-select').onchange=()=>{if($('port-select').value)$('port').value=$('port-select').value;};$('port').oninput=syncPortSelection;
 $('safe').onchange=render;$('speed-mode').onclick=()=>setMode(2);$('pwm-mode').onclick=()=>setMode(7);$('position-mode').onclick=()=>setMode(9);$('position-max').oninput=updateTargetHint;
 $('target-a').oninput=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;updateTargetHint();};$('target-b').oninput=updateTargetHint;$('link-wheels').onchange=()=>{if($('link-wheels').checked)$('target-b').value=$('target-a').value;updateTargetHint();};
-$('start').onclick=()=>attempt(()=>act('start',target()));$('apply').onclick=()=>attempt(()=>act('apply',target()));$('zero').onclick=()=>{if(mode===9){stop();return;} $('target-a').value=$('target-b').value=0;updateTargetHint();if(state.controlling)attempt(()=>act('apply',target()));else notify('目标已归零，尚未启动');};
+$('start').onclick=()=>attempt(()=>act('start',target()));$('apply').onclick=()=>attempt(()=>act('apply',target()));$('zero').onclick=()=>{if([9,11].includes(mode)){stop();return;} $('target-a').value=$('target-b').value=0;updateTargetHint();if(state.controlling)attempt(()=>act('apply',target()));else notify('目标已归零，尚未启动');};
 $('write-pi').onclick=()=>attempt(()=>act('pi',{kp:number('kp',0,100),ki:number('ki',0,100)}));$('hello').onclick=()=>act('hello');$('query').onclick=()=>act('status');$('record').onclick=()=>act(state.record_path?'record_stop':'record');
-$('pause').onclick=()=>{if(paused){speedWaveform.live();imuWaveform.live();}else{paused=samples.slice();speedWaveform.freeze();imuWaveform.freeze();}text('pause',paused?'继续显示':'暂停显示');render();};$('clear').onclick=()=>{clearHistory();render();};$('filter').oninput=render;
+$('pause').onclick=()=>{if(paused){speedWaveform.live();imuWaveform.live();headingWaveform.live();}else{paused=samples.slice();speedWaveform.freeze();imuWaveform.freeze();headingWaveform.freeze();}text('pause',paused?'继续显示':'暂停显示');render();};$('clear').onclick=()=>{clearHistory();render();};$('filter').oninput=render;
 $('export-log').onclick=()=>download(logLines.join('\n'),'c03d-events.txt','text/plain;charset=utf-8');
 $('save-config').onclick=()=>attempt(()=>download(JSON.stringify({version:1,port:$('port').value,baud:Number($('baud').value),ttl:Number($('ttl').value),mode,...target(),kp:number('kp',0,100),ki:number('ki',0,100)},null,2),'c03d-config.json','application/json'));
-$('load-config').onclick=()=>$('config-file').click();$('config-file').onchange=async()=>{try{if(state.connected)throw Error('请先断开连接');const f=$('config-file').files[0];if(!f)return;if(f.size>8192)throw Error('配置文件过大');const c=JSON.parse(await f.text());if(c.version!==1||![2,7,9].includes(c.mode)||![115200,921600].includes(c.baud)||![150,250,400].includes(c.ttl)||typeof c.port!=='string')throw Error('配置格式无效');const ranges={a:[c.mode===9?-20:c.mode===2?-FLOAT32_MAX:0,c.mode===9?20:c.mode===2?FLOAT32_MAX:1000],b:[c.mode===9?-20:c.mode===2?-FLOAT32_MAX:0,c.mode===9?20:c.mode===2?FLOAT32_MAX:1000],...(c.mode===9?{max_rpm:[.001,FLOAT32_MAX]}:{}),kp:[0,100],ki:[0,100]};for(const [k,[a,b]] of Object.entries(ranges))if(!Number.isFinite(c[k])||c[k]<a||c[k]>b)throw Error('配置参数无效：'+k);if(![0,5,10,30].includes(c.duration)||![.01,.02,.05,.1].includes(c.period))throw Error('时长或周期无效');setMode(c.mode);for(const id of ['port','baud','ttl','kp','ki','duration','period'])$(id).value=c[id];$('target-a').value=c.a;$('target-b').value=c.b;if(c.mode===9)$('position-max').value=c.max_rpm;updateTargetHint();$('safe').checked=false;notify('配置已导入，未连接或运行');}catch(e){error(e.message);}finally{$('config-file').value='';}};
+$('load-config').onclick=()=>$('config-file').click();$('config-file').onchange=async()=>{try{if(state.connected)throw Error('请先断开连接');const f=$('config-file').files[0];if(!f)return;if(f.size>8192)throw Error('配置文件过大');const c=JSON.parse(await f.text());if(c.version!==1||![2,7,9,11].includes(c.mode)||![115200,921600].includes(c.baud)||![150,250,400].includes(c.ttl)||typeof c.port!=='string')throw Error('配置格式无效');if(c.mode===11&&typeof c.relative!=='boolean')throw Error('航向参考类型无效');const ranges={a:[c.mode===11?-180:c.mode===9?-20:c.mode===2?-FLOAT32_MAX:0,c.mode===11?180:c.mode===9?20:c.mode===2?FLOAT32_MAX:1000],b:[c.mode===11?0:c.mode===9?-20:c.mode===2?-FLOAT32_MAX:0,c.mode===11?0:c.mode===9?20:c.mode===2?FLOAT32_MAX:1000],...([9,11].includes(c.mode)?{max_rpm:[.001,c.mode===11?100:FLOAT32_MAX]}:{}),kp:[0,100],ki:[0,100]};for(const [k,[a,b]] of Object.entries(ranges))if(!Number.isFinite(c[k])||c[k]<a||c[k]>b)throw Error('配置参数无效：'+k);if(![0,5,10,30].includes(c.duration)||![.01,.02,.05,.1].includes(c.period))throw Error('时长或周期无效');setMode(c.mode);for(const id of ['port','baud','ttl','kp','ki','duration','period'])$(id).value=c[id];$('target-a').value=c.a;$('target-b').value=c.b;if(c.mode===9)$('position-max').value=c.max_rpm;if(c.mode===11){$('heading-angle').value=c.a;$('heading-max').value=c.max_rpm;$('heading-reference').value=c.relative?'relative':'absolute';}updateTargetHint();$('safe').checked=false;notify('配置已导入，未连接或运行');}catch(e){error(e.message);}finally{$('config-file').value='';}};
 $('claim').onclick=async()=>{try{await command('claim');owns=true;render();}catch(e){error(e.message);}};
 async function exit(){try{await command('exit');ended=true;owns=false;state={};render();text('banner','上位机已退出，可以关闭此页面。再次运行 Python 文件即可重开。');$('banner').classList.remove('hidden');}catch(e){error(e.message);}}$('exit').onclick=$('exit-help').onclick=exit;
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&owns){$('safe').checked=false;command('release',{},true).catch(()=>{});owns=false;render();}});

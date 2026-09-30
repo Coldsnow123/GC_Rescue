@@ -34,6 +34,11 @@ class DemoSerial:
         self.servo_angles = [90.0, 90.0]
         self.servo_actions = [3, 3]
         self.writes = deque(maxlen=1000)
+        self.heading_task = None
+        self.heading_target = self.yaw = self.yaw_rate = self.heading_settle = 0.0
+        self.heading_done = False
+        self.heading_gains = [2.0, .15]
+        self.buzzer_until = 0.0
         self.distance_task = None
         self.travel = [0.0, 0.0]
         self.settle = [0.0, 0.0]
@@ -68,27 +73,47 @@ class DemoSerial:
                 else:
                     self.settle[i] = 0.0
                     self.target[i] = max(-maximum, min(maximum, h.mps_to_rpm(2*error)))
+        if self.mode == "heading" and self.armed:
+            error = (self.heading_target-self.yaw+180) % 360-180
+            if self.heading_done or abs(error) <= 1:
+                self.target = [0.0, 0.0]
+                stable = abs(self.yaw_rate) <= 3 and max(map(abs,self.rpm)) <= 5
+                self.heading_settle = self.heading_settle+dt if stable else 0
+                self.heading_done |= self.heading_settle >= .2
+            else:
+                self.heading_settle = 0
+                omega = self.heading_gains[0]*error-self.heading_gains[1]*self.yaw_rate
+                rpm = max(-self.heading_task[2], min(self.heading_task[2], omega*.175/6/.065))
+                self.target = [-rpm, rpm]
         for i in range(2):
             desired = self.target[i] * .08 if self.mode == "pwm" else self.target[i]
             self.rpm[i] += .16 * ((desired if self.armed else 0) - self.rpm[i])
             if self.mode == "position" and self.armed:
                 self.travel[i] += h.rpm_to_mps(self.rpm[i])*dt
+        self.yaw_rate = math.degrees((h.rpm_to_mps(self.rpm[1])-h.rpm_to_mps(self.rpm[0]))/.175)
+        self.yaw = (self.yaw+self.yaw_rate*dt+180)%360-180
         t = tick * .001
-        v = [0.0] * 40
+        v = [0.0] * 48
         v[:2] = self.rpm
         v[2:4] = self.target if self.mode != "pwm" else [0.0, 0.0]
         v[4:7] = [.004 * math.sin(t), .003 * math.cos(t), 1.0]
         v[7:10] = [.05 * math.cos(t), .04 * math.sin(t), .2 * math.sin(t/3)]
-        v[10:13] = [.5 * math.sin(t), .3 * math.cos(t), .6 * math.sin(t/3)]
+        v[10:13] = [.5 * math.sin(t), .3 * math.cos(t), self.yaw]
         v[13:19] = [.2 * math.sin(t/5), .1 * math.cos(t/5), .04 * math.cos(t/5),
-                     -.02 * math.sin(t/5), v[12], v[9]]
+                     -.02 * math.sin(t/5), v[12], self.yaw_rate]
         v[19:24] = [h._board_uptime(tick), int(self.armed), *self.ack]
-        v[27:32] = [1 if self.baudrate == 921600 else 0, 3030, 2,
+        v[27:32] = [1 if self.baudrate == 921600 else 0, 3030, 3,
                      self.sample, (4 if self.mode == "pwm" else 0) | (2 if self.timeout else 0)]
         if self.mode == "position":
             v[31] |= 8 | (16 if all(self.distance_done) else 0)
         v[32:40] = [*self.servo_angles, *(round(500+a*2000/180) for a in self.servo_angles),
                     180, 180, *self.servo_actions]
+        if self.mode == "heading":
+            v[31] |= 64 | (128 if self.heading_done else 0)
+        v[40:48] = [self.heading_target, (self.heading_target-self.yaw+180)%360-180,
+                     (2 if self.heading_done else 1) if self.mode == "heading" else 0,
+                     self.heading_task[0]&65535 if self.heading_task else 0,
+                     int(now < self.buzzer_until), 0, *self.heading_gains]
         self.sample = (self.sample + 1) & 65535
         self.data.extend(h.encode_channels(v))
 
@@ -136,9 +161,33 @@ class DemoSerial:
                     self.servo_actions[servo_id-1] = action
                     if not self.armed:
                         self.deadline = deadline
+            elif cmd == h.BUZZER:
+                ms, = struct.unpack_from("<I", payload, 8)
+                if ms > 10000: status = 3
+                else:
+                    self.buzzer_until = time.monotonic()+ms/1000
+                    if not self.armed: self.deadline = deadline
+            elif cmd == h.HEADING_GAINS:
+                kp,kd = struct.unpack_from("<ff",payload,8)
+                if not 0 < kp <= 20 or not 0 <= kd <= 5: status = 3
+                else:
+                    self.heading_gains = [kp,kd]
+                    if not self.armed: self.deadline = deadline
+            elif cmd == h.SET_HEADING:
+                task = struct.unpack_from("<IffI", payload, 8)
+                if not self.armed: status = 2
+                elif self.heading_task and task[0] <= self.heading_task[0]:
+                    if task != self.heading_task or self.mode != "heading": status = 6
+                    else: self.deadline = deadline
+                else:
+                    self.heading_task = task
+                    self.heading_target = (task[1]+(self.yaw if task[3] else 0)+180)%360-180
+                    self.heading_done = False
+                    self.heading_settle = 0
+                    self.mode,self.deadline = "heading",deadline
             elif cmd == h.RUN:
                 self.armed, self.deadline, self.timeout = True, deadline, False
-                self.distance_task = None
+                self.distance_task = self.heading_task = None
             elif cmd == h.SET_DISTANCE:
                 task = struct.unpack_from("<Ifff", payload, 8)
                 if not self.armed:
@@ -396,6 +445,16 @@ class ConsoleEngine:
             self.log(f"舵机{args['servo_id']}命令ACK成功：动作{args['servo_action']}，目标{packet.values[31+args['servo_id']]:.2f}°",
                      event="servo", servo_id=args["servo_id"], action=args["servo_action"],
                      requested_angle_deg=args["angle_deg"], ack=packet.ack)
+        elif action in ("buzzer", "heading_gains"):
+            if self.motion:
+                if action == "buzzer":
+                    self.client.send_buzzer(args["duration_ms"])
+                    self.log("蜂鸣器命令已发送，请观察状态回读")
+                    return
+                raise RuntimeError("停车后再修改角度环参数")
+            if action == "buzzer": self.client.set_buzzer(args["duration_ms"])
+            else: self.client.set_heading_gains(args["kp"],args["kd"])
+            self.log(action+" ACK成功")
         elif action == "pi":
             opened = self.client.session is None
             try:
@@ -425,14 +484,16 @@ class ConsoleEngine:
     def _validate_motion(self, action, args):
         """使能前完成校验；非法参数不能先RUN再报错。"""
         command = args["command"]
-        if command not in (h.SET_SPEED, h.SET_PWM, h.SET_DISTANCE):
+        if command not in (h.SET_SPEED, h.SET_PWM, h.SET_DISTANCE, h.SET_HEADING):
             raise ValueError("仅支持速度、PWM或位置环")
-        position = command == h.SET_DISTANCE
-        updating_position = self.motion and self.motion["command"] == h.SET_DISTANCE
+        position = command in (h.SET_DISTANCE, h.SET_HEADING)
+        updating_position = self.motion and self.motion["command"] in (h.SET_DISTANCE, h.SET_HEADING)
         if action == "apply" and (position or updating_position):
             raise ValueError("位置任务请先停车，再开始新行程")
 
         extra = dict(task_id=1, max_rpm=args.get("max_rpm", 60.0)) if position else {}
+        if command == h.SET_HEADING:
+            extra["relative"] = args.get("relative", True)
         h.build_command(command, 1, args["a"], args["b"], session=1, deadline=1, **extra)
         period, duration = float(args["period"]), float(args["duration"])
         if not math.isfinite(duration) or not 0 <= duration <= 3600:
@@ -445,8 +506,13 @@ class ConsoleEngine:
         """一段行程只创建一次任务号；等到接受ACK后才可判断到位。"""
         self.next_task_id = self.next_task_id % h.UINT32_MASK + 1
         extra = dict(task_id=self.next_task_id, max_rpm=args.get("max_rpm", 60.0))
-        self.client.set_distance(extra["task_id"], args["a"], args["b"], extra["max_rpm"])
+        if args["command"] == h.SET_HEADING:
+            extra["relative"] = args.get("relative", True)
+            self.client.set_heading(extra["task_id"], args["a"], extra["max_rpm"], extra["relative"])
+        else:
+            self.client.set_distance(extra["task_id"], args["a"], args["b"], extra["max_rpm"])
         self.position_task = dict(
+            kind="heading" if args["command"] == h.SET_HEADING else "position",
             task_id=extra["task_id"], a=args["a"], b=args["b"], max_rpm=extra["max_rpm"],
             status="运行中", reason="等待下位机到位反馈",
         )
@@ -462,10 +528,11 @@ class ConsoleEngine:
             raise RuntimeError("当前未在控制；请显式使能并开始")
 
         command = args["command"]
-        position = command == h.SET_DISTANCE
-        mode = {h.SET_SPEED: "速度环", h.SET_PWM: "PWM", h.SET_DISTANCE: "位置环"}[command]
+        position = command in (h.SET_DISTANCE, h.SET_HEADING)
+        mode = {h.SET_SPEED: "速度环", h.SET_PWM: "PWM", h.SET_DISTANCE: "位置环", h.SET_HEADING: "角度环"}[command]
         self.log("准备下发" + mode + "目标", event="motion_request", action=action, arguments=dict(args))
         if action == "start":
+            if command == h.SET_HEADING: self.client.require_heading()
             self.client.arm()
             self.error = ""
 
@@ -488,13 +555,13 @@ class ConsoleEngine:
     def _service_motion(self, now, feedback_age):
         """每次轮询只做一件事：故障停车、到位停车、超时停车或续期。"""
         motion = self.motion
-        position = motion["command"] == h.SET_DISTANCE
+        position = motion["command"] in (h.SET_DISTANCE,h.SET_HEADING)
         if not self.client.armed or feedback_age > self.FEEDBACK_TIMEOUT_S or self.client._reset_seen:
             self._stop("反馈失效/下位机锁止，需手动重新使能")
             self.error = "运动已停止：检查反馈、ACK和连接"
             return
-        if position and self.client.latest.position_done:
-            self.position_task = dict(self.position_task, status="已到位", reason="下位机报告两轮到位；已发送STOP")
+        if position and (self.client.latest.heading_done if motion["command"] == h.SET_HEADING else self.client.latest.position_done):
+            self.position_task = dict(self.position_task, status="已到位", reason="下位机报告任务到位；已发送STOP")
             self._stop("位置任务已到位")
             return
         if motion["end"] and now >= motion["end"]:

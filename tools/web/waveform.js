@@ -293,6 +293,8 @@ class Waveform {
   value(sample, channel) {
     if (!sample || sample[2][31] & 1) return null;
     if ((sample[2][31] & 32) && channel.index >= 4 && channel.index <= 18) return null;
+    if ([12,17,18,40,41].includes(channel.index) && sample[2].length >= 48 && sample[2][45] > 50) return null;
+    if ([40,41].includes(channel.index) && !(sample[2][31] & 64)) return null;
     const value = sample[2][channel.index] * this.scale;
     return Number.isFinite(value) ? value : null;
   }
@@ -377,7 +379,8 @@ class Waveform {
         if (sample[1] > this.end && data[i - 1]?.[1] > this.end) break;
         const value = this.value(sample, channel);
         if (value === null) { previous = null; continue; }
-        const continuous = previous && sample[0] === previous[0] + 1 && sample[1] - previous[1] <= .15;
+        const wrapped = [12,17,40].includes(channel.index) && previous && Math.abs(sample[2][channel.index]-previous[2][channel.index]) > 180;
+        const continuous = previous && !wrapped && sample[0] === previous[0] + 1 && sample[1] - previous[1] <= .15;
         if (continuous) ctx.lineTo(x(sample[1]), y(value)); else ctx.moveTo(x(sample[1]), y(value));
         previous = sample;
       }

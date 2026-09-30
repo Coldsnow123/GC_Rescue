@@ -1,11 +1,18 @@
 /* 本文件负责控制状态与保护；PI公式请看speed_pi.c。对外API沿用原工程命名。 */
 #include "speed_pi.h"
 #include "position_loop.h"
+#include "heading_loop.h"
 #include <math.h>
 
-typedef enum { CONTROL_SPEED, CONTROL_PWM, CONTROL_POSITION } ControlMode;
+typedef enum { CONTROL_SPEED, CONTROL_PWM, CONTROL_POSITION, CONTROL_HEADING } ControlMode;
 typedef enum { LOCAL_WATCHDOG, BOARD_DEADLINE } DeadlineMode;
 static SpeedPI pi_a, pi_b;
+static HeadingLoop heading;
+static uint32_t last_heading_task, heading_started, heading_relative;
+static float heading_request, heading_kp = 2.0f, heading_kd = 0.15f;
+static volatile float yaw_deg, yaw_rate;
+static volatile uint32_t yaw_tick;
+static volatile uint8_t yaw_valid;
 static PositionLoop position_a, position_b;
 static uint32_t last_position_task, position_started;
 static volatile uint8_t position_done;
@@ -41,6 +48,7 @@ static void ClearTargets(void)
     mode = CONTROL_SPEED;
     position_a = (PositionLoop){0}; position_b = (PositionLoop){0};
     position_done = 0U;
+    heading = (HeadingLoop){0};
     SpeedPI_Reset(&pi_a);
     SpeedPI_Reset(&pi_b);
 }
@@ -56,16 +64,19 @@ static void EnableLocked(uint32_t now, uint32_t deadline)
 {
     StopLocked(0U);
     last_position_task = 0U;
+    last_heading_task = 0U;
     last_command_tick = now;
     target_deadline_tick = deadline;
     enabled = 1U;
 }
 void SpeedPI_ControlInit(void)
 {
+    yaw_valid = 0U;
     SpeedPI_Init(&pi_a, MOTOR_DEFAULT_KP, MOTOR_DEFAULT_KI, MOTOR_SPEED_PWM_LIMIT);
     SpeedPI_Init(&pi_b, MOTOR_DEFAULT_KP, MOTOR_DEFAULT_KI, MOTOR_SPEED_PWM_LIMIT);
     StopLocked(0U);
     last_position_task = 0U;
+    last_heading_task = 0U;
     last_command_tick = HAL_GetTick();
     target_deadline_tick = last_command_tick;
 }
@@ -176,6 +187,61 @@ uint8_t SpeedPI_TrySetDistanceUntil(uint32_t task_id, float a_m, float b_m,
     last_command_tick = now; target_deadline_tick = deadline;
     Unlock(mask); return DISTANCE_ACCEPTED;
 }
+void SpeedPI_UpdateYaw(float angle, float rate, uint8_t valid)
+{
+    uint32_t mask = Lock();
+    yaw_valid = valid && isfinite(angle) && isfinite(rate);
+    if (yaw_valid) { yaw_deg = angle; yaw_rate = rate; yaw_tick = HAL_GetTick(); }
+    Unlock(mask);
+}
+uint32_t SpeedPI_YawAgeMs(void)
+{
+    return yaw_valid ? (uint32_t)(HAL_GetTick() - yaw_tick) : UINT32_MAX;
+}
+uint8_t SpeedPI_YawReady(void) { return SpeedPI_YawAgeMs() <= 50U; }
+uint8_t SpeedPI_IsHeadingMode(void) { return mode == CONTROL_HEADING; }
+uint8_t SpeedPI_HeadingDone(void) { return mode == CONTROL_HEADING && heading.done; }
+uint8_t SpeedPI_SetHeadingGains(float kp, float kd)
+{
+    if (!isfinite(kp) || !isfinite(kd) || kp <= 0.0f || kp > 20.0f || kd < 0.0f || kd > 5.0f) { return 0U; }
+    uint32_t mask = Lock(); heading_kp = kp; heading_kd = kd; Unlock(mask); return 1U;
+}
+void SpeedPI_GetHeadingGains(float *kp, float *kd)
+{
+    uint32_t mask = Lock(); *kp = heading_kp; *kd = heading_kd; Unlock(mask);
+}
+void SpeedPI_GetHeadingTelemetry(float values[4])
+{
+    uint32_t mask = Lock();
+    values[0] = heading.target_deg; values[1] = heading.error_deg;
+    values[2] = mode == CONTROL_HEADING ? (heading.done ? 2.0f : 1.0f) : 0.0f;
+    values[3] = (float)(last_heading_task & 65535U);
+    Unlock(mask);
+}
+uint8_t SpeedPI_TrySetHeadingUntil(uint32_t task, float angle, float max_rpm,
+                                  uint32_t relative, uint32_t deadline)
+{
+    if (!task || !HeadingLoop_Valid(angle, max_rpm, relative)) { return HEADING_BAD_ARGUMENT; }
+    uint32_t mask = Lock(), now = HAL_GetTick();
+    if (ExpiredAt(now)) { StopLocked(1U); }
+    if (!enabled || !Encoder_IsReady() || !ValidDeadline(deadline, now)) {
+        Unlock(mask); return HEADING_NOT_ARMED;
+    }
+    if (!SpeedPI_YawReady()) { StopLocked(1U); Unlock(mask); return HEADING_NO_SENSOR; }
+    if (task <= last_heading_task) {
+        if (task != last_heading_task || mode != CONTROL_HEADING || angle != heading_request ||
+            relative != heading_relative || max_rpm != heading.max_rpm) {
+            Unlock(mask); return HEADING_STALE;
+        }
+    } else {
+        ClearTargets(); motor_stop();
+        HeadingLoop_Begin(&heading, yaw_deg, angle, max_rpm, relative);
+        last_heading_task = task; heading_request = angle; heading_relative = relative;
+        heading_started = now; mode = CONTROL_HEADING;
+    }
+    last_command_tick = now; target_deadline_tick = deadline;
+    Unlock(mask); return HEADING_ACCEPTED;
+}
 void SpeedPI_SetTarget(float a, float b) { (void)SpeedPI_TrySetTarget(a, b); }
 void SpeedPI_GetTarget(float *a, float *b)
 {
@@ -220,6 +286,15 @@ void SpeedPI_ControlTick(void)
         target_b = PositionLoop_Update(&position_b, enc_b.count, enc_b.speed_rpm);
         if (!isfinite(target_a) || !isfinite(target_b)) { StopLocked(1U); return; }
         position_done = position_a.done && position_b.done;
+    }
+    if (mode == CONTROL_HEADING) {
+        if (!SpeedPI_YawReady() || (!heading.done && (uint32_t)(HAL_GetTick()-heading_started) >= 30000U)) {
+            StopLocked(1U); return;
+        }
+        target_b = HeadingLoop_Update(&heading, yaw_deg, yaw_rate,
+                                     enc_a.speed_rpm, enc_b.speed_rpm, heading_kp, heading_kd);
+        target_a = -target_b;
+        if (!isfinite(target_b)) { StopLocked(1U); return; }
     }
     float duty_a, duty_b;
     if (mode == CONTROL_PWM) {

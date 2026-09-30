@@ -126,14 +126,18 @@ class Studio:
                     pass  # 只读目录不影响本次连接；不会保存会话或使能状态。
             elif action in ('start', 'apply'):
                 maximum = float(args.get('max_rpm', 60.0))
+                relative = args.get('relative', True)
                 args = dict(command=int(args['command']), a=float(args['a']), b=float(args['b']),
                             period=float(args['period']), duration=float(args['duration']))
-                if args['command'] == 9:
+                if args['command'] in (9,11):
                     args['max_rpm'] = maximum
+                if args['command'] == 11: args['relative'] = relative
             elif action == 'servo':
                 args = dict(servo_id=args['servo_id'], servo_action=args['action'], angle_deg=float(args.get('angle_deg', 0)))
-            elif action == 'pi':
-                args = dict(kp=float(args['kp']), ki=float(args['ki']))
+            elif action == 'buzzer':
+                args = dict(duration_ms=args['duration_ms'])
+            elif action in ('pi','heading_gains'):
+                args = dict(kp=float(args['kp']), **({'ki':float(args['ki'])} if action=='pi' else {'kd':float(args['kd'])}))
             elif action == 'record':
                 folder = ROOT / 'recordings'
                 folder.mkdir(exist_ok=True)

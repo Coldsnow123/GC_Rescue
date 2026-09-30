@@ -23,6 +23,18 @@ uint8_t SpeedPI_TrySetDistanceUntil(uint32_t task_id, float a_m, float b_m,
                                    float max_rpm, uint32_t valid_until);
 uint8_t SpeedPI_IsPositionMode(void);
 uint8_t SpeedPI_PositionDone(void);
+/* 主循环发布航向快照，TIM4不访问I2C。 */
+void SpeedPI_UpdateYaw(float yaw_deg, float rate_dps, uint8_t valid);
+uint8_t SpeedPI_YawReady(void);
+uint32_t SpeedPI_YawAgeMs(void);
+enum { HEADING_ACCEPTED, HEADING_NOT_ARMED, HEADING_BAD_ARGUMENT, HEADING_STALE, HEADING_NO_SENSOR };
+uint8_t SpeedPI_TrySetHeadingUntil(uint32_t task_id, float angle_deg, float max_rpm,
+                                  uint32_t relative, uint32_t valid_until);
+uint8_t SpeedPI_SetHeadingGains(float kp, float kd);
+void SpeedPI_GetHeadingTelemetry(float values[4]); /* 目标°、误差°、状态0/1/2、任务号低16位。 */
+void SpeedPI_GetHeadingGains(float *kp, float *kd);
+uint8_t SpeedPI_IsHeadingMode(void);
+uint8_t SpeedPI_HeadingDone(void);
 void SpeedPI_DisarmTimeout(void);
 uint8_t SpeedPI_TryEnableUntil(uint32_t valid_until);
 uint8_t SpeedPI_CommandExpired(void);

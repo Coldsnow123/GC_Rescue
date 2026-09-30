@@ -48,5 +48,7 @@ int main(void)
     InertialNav_Init();
     InertialNav_Update(0, 0, 1, 0, 0, 0, 0, 0, 0.01f);
     assert(fabsf(InertialNav_GetYaw()) < 0.001f);
+    InertialNav_Update(0,0,1,0,0,INFINITY,0,0,.005f);
+    assert(!isfinite(InertialNav_GetYaw())); /* 非有限输入必须返回，不能卡在角度while循环。 */
     puts("PASS: yaw gyro sign/dt, differential wheel sign, slow encoder correction, gyro-only fallback");
 }

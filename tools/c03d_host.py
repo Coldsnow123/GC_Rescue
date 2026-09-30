@@ -13,8 +13,8 @@ import time
 from c03d_kinematics import rpm_to_mps, mps_to_rpm, twist_to_wheel_mps
 
 TAIL = bytes.fromhex("00 00 80 7F")
-MAGIC, VERSION = 3030.0, 2.0
-TELEMETRY_CHANNELS = 40
+MAGIC, VERSION = 3030.0, 3.0
+TELEMETRY_CHANNELS = 48
 DOWNLINK_VERSION = 2
 MAX_PAYLOAD = 64
 DEFAULT_TTL_MS = 250
@@ -22,6 +22,7 @@ MAX_TTL_MS = 400
 OPEN_SESSION = 8
 SET_DISTANCE = 9
 SERVO_CONTROL = 10
+SET_HEADING, HEADING_GAINS, BUZZER = 11, 12, 13
 UINT32_MASK = 0xffffffff
 FLOAT32_MAX = float.fromhex("0x1.fffffep+127")  # 协议数值格式上限，不是电机转速限幅。
 MAX_PWM = 1000.0  # float千分比：500.5=50.05%，1000=100%；板端按实际ARR换算。
@@ -29,7 +30,7 @@ HELLO, SET_SPEED, STOP, RUN, GET_STATUS, SET_PI, SET_PWM = range(1, 8)
 COMMANDS = {"hello": HELLO, "speed": SET_SPEED, "stop": STOP,
             "run": RUN, "status": GET_STATUS, "pi": SET_PI, "pwm": SET_PWM, "open": OPEN_SESSION}
 STATUS_NAMES = {0: "OK", 1: "unknown command", 2: "not armed (send RUN first)", 3: "bad argument", 4: "wrong/retired session",
-                5: "expired/future deadline", 6: "duplicate conflict/old sequence", 7: "controller busy"}
+                5: "expired/future deadline", 6: "duplicate conflict/old sequence", 7: "controller busy", 8: "yaw unavailable/stale"}
 CHANNEL_NAMES = (
     "speed_a_rpm", "speed_b_rpm", "target_a_rpm", "target_b_rpm",
     "ax_g", "ay_g", "az_g", "gx_dps", "gy_dps", "gz_dps",
@@ -40,13 +41,15 @@ CHANNEL_NAMES = (
     "port", "magic", "version", "sample_sequence", "flags",
     "servo1_target_deg", "servo2_target_deg", "servo1_pulse_us", "servo2_pulse_us",
     "servo1_max_deg", "servo2_max_deg", "servo1_action", "servo2_action",
+    "heading_target_deg", "heading_error_deg", "heading_state", "heading_task_low16",
+    "buzzer_on", "yaw_age_ms", "heading_kp", "heading_kd",
 )
 
 
 def encode_channels(values):
     values = tuple(float(v) for v in values)
-    if not 1 <= len(values) <= 40 or not all(math.isfinite(v) for v in values):
-        raise ValueError("JustFloat requires 1..40 finite float32 values")
+    if not 1 <= len(values) <= 48 or not all(math.isfinite(v) for v in values):
+        raise ValueError("JustFloat requires 1..48 finite float32 values")
     try:
         body = struct.pack("<" + "f" * len(values), *values)
     except (OverflowError, struct.error) as exc:
@@ -55,7 +58,7 @@ def encode_channels(values):
 
 
 def decode_frame(frame, channels):
-    if not 1 <= channels <= 40 or len(frame) != 4 * (channels + 1) or frame[-4:] != TAIL:
+    if not 1 <= channels <= 48 or len(frame) != 4 * (channels + 1) or frame[-4:] != TAIL:
         raise ValueError("bad JustFloat size/tail")
     values = struct.unpack("<" + "f" * channels, frame[:-4])
     if not all(math.isfinite(v) for v in values):
@@ -63,8 +66,8 @@ def decode_frame(frame, channels):
     return values
 
 
-def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None, task_id=None, max_rpm=None, servo_id=None, action=None, angle_deg=0.0):
-    if command not in (*COMMANDS.values(), SET_DISTANCE, SERVO_CONTROL) or int(command) != command:
+def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=None, task_id=None, max_rpm=None, servo_id=None, action=None, angle_deg=0.0, relative=None, duration_ms=None):
+    if command not in (*COMMANDS.values(), SET_DISTANCE, SERVO_CONTROL, SET_HEADING, HEADING_GAINS, BUZZER) or int(command) != command:
         raise ValueError("unknown command")
     if type(sequence) is not int or not 0 <= sequence <= 65535:
         raise ValueError("sequence must be an integer in 0..65535")
@@ -77,7 +80,7 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
         raise ValueError("PI gains must be in 0..100")
     if command == SET_PWM and not (0 <= a <= MAX_PWM and 0 <= b <= MAX_PWM):
         raise ValueError("PWM must be finite float values in 0..1000")
-    if command not in (SET_SPEED, SET_PI, SET_PWM, SET_DISTANCE) and (a != 0 or b != 0):
+    if command not in (SET_SPEED, SET_PI, SET_PWM, SET_DISTANCE, SET_HEADING, HEADING_GAINS) and (a != 0 or b != 0):
         raise ValueError("reserved arguments must be zero")
     if command == SET_DISTANCE:
         if type(task_id) is not int or not 1 <= task_id <= UINT32_MASK:
@@ -88,6 +91,13 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
             raise ValueError("distance max_rpm is too small for float32")
         if max(abs(a), abs(b)) > 20:
             raise ValueError("relative wheel distances must be in [-20,20] metres")
+    elif command == SET_HEADING:
+        if type(task_id) is not int or not 1 <= task_id <= UINT32_MASK:
+            raise ValueError("heading task_id must be increasing nonzero uint32")
+        if abs(a) > 180 or b != 0 or type(relative) is not bool:
+            raise ValueError("heading angle must be -180..180, b=0, relative bool")
+        if max_rpm is None or not math.isfinite(max_rpm) or not 0 < max_rpm <= 100 or _f32(max_rpm) == 0:
+            raise ValueError("heading max_rpm must be in (0,100] (gyro measurement range)")
     elif task_id is not None or max_rpm is not None:
         raise ValueError("distance arguments only apply to SET_DISTANCE")
     if command == SERVO_CONTROL:
@@ -102,17 +112,30 @@ def build_command(command, sequence, a=0.0, b=0.0, *, session=None, deadline=Non
             raise ValueError("preset/center command angle must be zero")
     elif servo_id is not None or action is not None or angle_deg != 0:
         raise ValueError("servo arguments only apply to SERVO_CONTROL")
+    if command != SET_HEADING and relative is not None:
+        raise ValueError("relative applies only to heading")
+    if command == HEADING_GAINS and not (0 < a <= 20 and 0 <= b <= 5):
+        raise ValueError("heading Kp must be (0,20], Kd [0,5]")
+    if command == BUZZER:
+        if type(duration_ms) is not int or not 0 <= duration_ms <= 10000:
+            raise ValueError("buzzer duration_ms must be integer 0..10000")
+    elif duration_ms is not None:
+        raise ValueError("duration_ms applies only to buzzer")
     payload = b""
-    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE, SERVO_CONTROL):
+    if command in (OPEN_SESSION, RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE, SERVO_CONTROL, SET_HEADING, HEADING_GAINS, BUZZER):
         if type(session) is not int or not 1 <= session <= UINT32_MASK:
             raise ValueError("this command requires a nonzero uint32 session")
         if type(deadline) is not int or not 0 <= deadline <= UINT32_MASK:
             raise ValueError("this command requires a board-tick deadline")
         payload = struct.pack("<II", session, deadline)
-        if command in (SET_SPEED, SET_PI, SET_PWM):
+        if command in (SET_SPEED, SET_PI, SET_PWM, HEADING_GAINS):
             payload += struct.pack("<ff", a, b)
         elif command == SET_DISTANCE:
             payload += struct.pack("<Ifff", task_id, a, b, max_rpm)
+        elif command == SET_HEADING:
+            payload += struct.pack("<IffI", task_id, a, max_rpm, int(relative))
+        elif command == BUZZER:
+            payload += struct.pack("<I", duration_ms)
         elif command == SERVO_CONTROL:
             payload += struct.pack("<BBf", servo_id, action, angle_deg)
     body = struct.pack("<BBBBH", DOWNLINK_VERSION, command, len(payload), 0, sequence) + payload
@@ -168,25 +191,29 @@ def _integer(v, lo, hi):
 
 
 def valid_telemetry(v):
-    return (len(v) in (32, 40) and (len(v), v[29]) in ((32, 1.0), (40, 2.0)) and v[28] == MAGIC
+    return (len(v) in (32, 40, 48) and (len(v), v[29]) in ((32, 1.0), (40, 2.0), (48, 3.0)) and v[28] == MAGIC
             and v[20] in (0.0, 1.0) and _integer(v[21], -1, 65535)
-            and _integer(v[22], 0, 255) and _integer(v[23], -1, 7)
+            and _integer(v[22], 0, 255) and _integer(v[23], -1, 8 if len(v) == 48 else 7)
             and v[27] in (0.0, 1.0) and _integer(v[30], 0, 65535)
-            and _integer(v[31], 0, 63 if len(v) == 40 else 31)
+            and _integer(v[31], 0, 255 if len(v) == 48 else 63 if len(v) == 40 else 31)
             and (len(v) == 32 or (
                 all(0 <= v[i] <= 180 for i in (32, 33))
                 and all(_integer(v[i], 500, 2500) for i in (34, 35))
                 and v[36] == v[37] == 180
-                and all(_integer(v[i], 0, 3) for i in (38, 39)))))
+                and all(_integer(v[i], 0, 3) for i in (38, 39))))
+            and (len(v) != 48 or (-180 <= v[40] <= 180 and -180 <= v[41] <= 180
+                and _integer(v[42], 0, 2) and _integer(v[43], 0, 65535)
+                and v[44] in (0, 1) and _integer(v[45], 0, 65535)
+                and 0 < v[46] <= 20 and 0 <= v[47] <= 5)))
 
 
 class StreamDecoder:
-    """有界滑窗；默认识别32路v1和40路v2，也支持显式指定通道数。"""
+    """有界滑窗；默认识别32路v1、40路v2和48路v3，也支持显式指定通道数。"""
     def __init__(self, channels=None, validator=valid_telemetry):
-        if channels is not None and not 1 <= channels <= 40:
+        if channels is not None and not 1 <= channels <= 48:
             raise ValueError("invalid channel count")
         self.channels, self.validator = channels, validator
-        self.frame_bytes = 4 * ((channels or 40) + 1)
+        self.frame_bytes = 4 * ((channels or 48) + 1)
         self.buffer = bytearray()
         self.discarded = 0
 
@@ -195,7 +222,7 @@ class StreamDecoder:
         for byte in data:
             self.buffer.append(byte)
             if self.buffer[-4:] == TAIL:
-                for channels in ((self.channels,) if self.channels else (40, 32)):
+                for channels in ((self.channels,) if self.channels else (48, 40, 32)):
                     size = 4 * (channels + 1)
                     if len(self.buffer) < size:
                         continue
@@ -230,11 +257,15 @@ class Telemetry:
     @property
     def control_mode(self):
         flags = int(self.values[31])
-        return "position" if flags & 8 else "pwm" if flags & 4 else "speed"
+        return "heading" if flags & 64 else "position" if flags & 8 else "pwm" if flags & 4 else "speed"
 
     @property
     def position_done(self):
         return self.control_mode == "position" and bool(int(self.values[31]) & 16)
+
+    @property
+    def heading_done(self):
+        return self.control_mode == "heading" and bool(int(self.values[31]) & 128)
 
     @property
     def speed_mps(self):
@@ -346,17 +377,17 @@ class C30DClient:
             time.sleep(0.001)
         raise TimeoutError("ACK timed out; command may have arrived; no automatic retry/RUN")
 
-    def request(self, command, a=0.0, b=0.0, *, task_id=None, max_rpm=None):
+    def request(self, command, a=0.0, b=0.0, *, task_id=None, max_rpm=None, relative=None, duration_ms=None):
         if command == OPEN_SESSION:
             return self.open_session()
-        if command in (RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE) and self.session is None:
+        if command in (RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE, SET_HEADING, HEADING_GAINS, BUZZER) and self.session is None:
             raise RuntimeError("no session; call open_session/arm explicitly")
         if command != STOP:
             self._wait_telemetry()
         seq = self._next_sequence()
-        deadline = self._deadline() if command in (RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE) else None
+        deadline = self._deadline() if command in (RUN, SET_SPEED, SET_PWM, SET_PI, SET_DISTANCE, SET_HEADING, HEADING_GAINS, BUZZER) else None
         frame = build_command(command, seq, a, b, session=self.session, deadline=deadline,
-                              task_id=task_id, max_rpm=max_rpm)
+                              task_id=task_id, max_rpm=max_rpm, relative=relative, duration_ms=duration_ms)
         self._write(frame)
         if command == STOP:
             self.session = None
@@ -391,7 +422,7 @@ class C30DClient:
         build_command(SERVO_CONTROL, 0, session=1, deadline=1,
                       servo_id=servo_id, action=action, angle_deg=angle_deg)
         self._wait_telemetry()
-        if len(self.latest.values) != 40:
+        if len(self.latest.values) < 40:
             raise RuntimeError("firmware has no servo telemetry; flash the new firmware first")
         if self.armed or self.latest.armed:
             raise RuntimeError("stop wheels before synchronous servo tuning")
@@ -414,16 +445,16 @@ class C30DClient:
     def set_pwm(self, a, b):
         return self.request(SET_PWM, a, b)
 
-    def send_target(self, command, a, b, *, task_id=None, max_rpm=None):
-        if command not in (SET_SPEED, SET_PWM, SET_DISTANCE):
-            raise ValueError("stream only supports speed/PWM/distance")
+    def send_target(self, command, a, b, *, task_id=None, max_rpm=None, relative=None):
+        if command not in (SET_SPEED, SET_PWM, SET_DISTANCE, SET_HEADING):
+            raise ValueError("stream only supports speed/PWM/distance/heading")
         self.poll()
         deadline = self._deadline()
         if self.session is None or not self.armed or self._reset_seen:
             raise RuntimeError(self._control_fault or "not armed/reconnected; explicit arm required")
         seq = self._next_sequence()
         self._write(build_command(command, seq, a, b, session=self.session, deadline=deadline,
-                                  task_id=task_id, max_rpm=max_rpm))
+                                  task_id=task_id, max_rpm=max_rpm, relative=relative))
         return seq
 
     def send_speed(self, a, b):
@@ -454,6 +485,57 @@ class C30DClient:
         """同ID重发只续期，不重置原点；换目标须使用更大的ID。"""
         return self.send_target(SET_DISTANCE, a_m, b_m, task_id=task_id, max_rpm=max_rpm)
 
+    def require_heading(self):
+        self._wait_telemetry()
+        if len(self.latest.values) != 48 or self.latest.values[45] > 50 or int(self.latest.values[31]) & 33:
+            raise RuntimeError("heading requires v3 telemetry and fresh valid yaw")
+
+    def set_heading(self, task_id, angle_deg, max_rpm=40.0, relative=True):
+        """接受原地转角任务；相对当前航向或开机零点绝对航向，最短路径。"""
+        self.require_heading()
+        return self.request(SET_HEADING, angle_deg, task_id=task_id, max_rpm=max_rpm, relative=relative)
+
+    def send_heading(self, task_id, angle_deg, max_rpm=40.0, relative=True):
+        return self.send_target(SET_HEADING, angle_deg, 0, task_id=task_id, max_rpm=max_rpm, relative=relative)
+
+    def _setting(self, command, a=0.0, b=0.0, **kwargs):
+        build_command(command, 0, a, b, session=1, deadline=1, **kwargs)
+        self._wait_telemetry()
+        if len(self.latest.values) != 48:
+            raise RuntimeError("command requires v3 firmware")
+        if self.armed or self.latest.armed:
+            raise RuntimeError("use asynchronous send_buzzer/send_servo during wheel motion")
+        opened = self.session is None
+        try:
+            if opened: self.open_session()
+            return self.request(command, a, b, **kwargs)
+        finally:
+            if opened and self.may_control: self.stop_best_effort()
+
+    def set_heading_gains(self, kp, kd):
+        return self._setting(HEADING_GAINS, kp, kd)
+
+    def set_buzzer(self, duration_ms=500):
+        """停车调试：0关闭，1..10000ms定时鸣叫；不使能车轮。"""
+        return self._setting(BUZZER, duration_ms=duration_ms)
+
+    def _send_aux(self, command, **kwargs):
+        self.poll()
+        if self.session is None or self._reset_seen:
+            raise RuntimeError("open a session before auxiliary command")
+        if self.latest is None or len(self.latest.values) < (48 if command == BUZZER else 40):
+            raise RuntimeError("firmware does not support this auxiliary command")
+        seq = self._next_sequence()
+        self._write(build_command(command, seq, session=self.session, deadline=self._deadline(), **kwargs))
+        return seq
+
+    def send_servo(self, servo_id, action=0, angle_deg=0.0):
+        """鲁班猫非阻塞接口，可与车轮共存；不续车轮期限，后续继续运动续期。"""
+        return self._send_aux(SERVO_CONTROL, servo_id=servo_id, action=action, angle_deg=angle_deg)
+
+    def send_buzzer(self, duration_ms=500):
+        return self._send_aux(BUZZER, duration_ms=duration_ms)
+
     def stop(self):
         return self.request(STOP)
 
@@ -476,7 +558,7 @@ def print_packet(packet):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="C30D二进制v2下行 / 兼容32/40通道JustFloat上行")
+    parser = argparse.ArgumentParser(description="C30D二进制v2下行 / 兼容32/40/48通道JustFloat上行")
     parser.add_argument("--port", help="COM7 / /dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=921600)
     parser.add_argument("--hex", action="store_true", help="离线组帧；运动帧需要真实会话和板端deadline")

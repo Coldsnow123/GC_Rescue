@@ -8,11 +8,12 @@
 #include "speed_pi.h"
 #include "usart.h"
 #include "duoji.h"
+#include "buzzer.h"
 #include <math.h>
 #include <string.h>
 
 #define RX_RING_SIZE 1024U /* 每路串口接收环形缓存容量，单位字节。 */
-#define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U)) /* 40个float32加4字节尾标，共164字节。 */
+#define TELEMETRY_BYTES (4U*(PROTOCOL_TELEMETRY_CHANNELS+1U)) /* 48个float32加4字节尾标，共196字节。 */
 typedef struct {
     uint8_t bytes[RX_RING_SIZE];
     volatile uint16_t read,write;
@@ -58,6 +59,7 @@ static void CheckSession(void)
 void Protocol_Init(void)
 {
     uint8_t p;
+    buzzer_off();
     memset(ports,0,sizeof(ports));
     memset(history,0,sizeof(history));session_slot=0U;
     owner=-1;session=0U;was_armed=0U;
@@ -107,7 +109,9 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
     case PROTO_CMD_HELLO:case PROTO_CMD_GET_STATUS:case PROTO_CMD_STOP:size=0U;break;
     case PROTO_CMD_OPEN_SESSION:case PROTO_CMD_RUN:size=8U;break;
     case PROTO_CMD_SET_SPEED:case PROTO_CMD_SET_PI:case PROTO_CMD_SET_PWM:size=16U;break;
-    case PROTO_CMD_SET_DISTANCE:size=24U;break;
+    case PROTO_CMD_SET_DISTANCE:case PROTO_CMD_SET_HEADING:size=24U;break;
+    case PROTO_CMD_HEADING_GAINS:size=16U;break;
+    case PROTO_CMD_BUZZER:size=12U;break;
     case PROTO_CMD_SERVO:size=14U;break;
     default:return PROTO_STATUS_BAD_COMMAND;
     }
@@ -157,6 +161,24 @@ static uint8_t Execute(uint8_t port,const Compact_Frame *f)
         /* 舵机只更新待使能会话的占用期限，不触碰轮速deadline或使能状态。 */
         if (!was_armed) { claim_deadline=deadline; }
         break;
+    case PROTO_CMD_BUZZER:
+        if (!Buzzer_SetDuration(Compact_ReadU32(f->payload+8U))) { return PROTO_STATUS_BAD_ARGUMENT; }
+        if (!was_armed) { claim_deadline=deadline; }
+        break;
+    case PROTO_CMD_HEADING_GAINS:
+        if (!SpeedPI_SetHeadingGains(a,b)) { return PROTO_STATUS_BAD_ARGUMENT; }
+        if (!was_armed) { claim_deadline=deadline; }
+        break;
+    case PROTO_CMD_SET_HEADING: {
+        uint8_t result=SpeedPI_TrySetHeadingUntil(Compact_ReadU32(f->payload+8U),
+            Compact_ReadFloat(f->payload+12U),Compact_ReadFloat(f->payload+16U),
+            Compact_ReadU32(f->payload+20U),deadline);
+        if(result==HEADING_BAD_ARGUMENT) {return PROTO_STATUS_BAD_ARGUMENT;}
+        if(result==HEADING_STALE) {return PROTO_STATUS_STALE;}
+        if(result==HEADING_NO_SENSOR) {return PROTO_STATUS_NO_SENSOR;}
+        if(result!=HEADING_ACCEPTED) {return PROTO_STATUS_NOT_ARMED;}
+        break;
+    }
     case PROTO_CMD_RUN:
         if(was_armed || SpeedPI_IsEnabled()) {return PROTO_STATUS_BUSY;}
         if(!SpeedPI_TryEnableUntil(deadline)) {return PROTO_STATUS_EXPIRED;}
@@ -209,6 +231,8 @@ static void SendSnapshot(uint8_t port,uint16_t sequence)
     if (SpeedPI_IsPwmMode()) { flags|=4U; }
     if (SpeedPI_IsPositionMode()) { flags|=8U; }
     if (SpeedPI_PositionDone()) { flags|=16U; }
+    if (SpeedPI_IsHeadingMode()) { flags|=64U; }
+    if (SpeedPI_HeadingDone()) { flags|=128U; }
     uint16_t size;
     if (s->tx_busy) { ++s->tx_skipped; return; }
     ch[0]=enc_a.speed_rpm; ch[1]=enc_b.speed_rpm;
@@ -232,6 +256,11 @@ static void SendSnapshot(uint8_t port,uint16_t sequence)
         ch[35U+id]=Duoji_GetMaxAngle(id);
         ch[37U+id]=(float)servo->action;
     }
+    SpeedPI_GetHeadingTelemetry(&ch[40]);
+    ch[44] = (float)Buzzer_IsOn();
+    uint32_t yaw_age = SpeedPI_YawAgeMs();
+    ch[45] = (float)(yaw_age > 65535U ? 65535U : yaw_age);
+    SpeedPI_GetHeadingGains(&ch[46], &ch[47]);
     /* +Inf与帧尾相同；异常数据置零且置flags位0，不能当有效测量。 */
     for (i=0U;i<PROTOCOL_TELEMETRY_CHANNELS;++i) {
         if (!isfinite(ch[i])) { ch[i]=0.0f; flags|=1U; }

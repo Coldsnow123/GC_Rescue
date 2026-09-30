@@ -1,17 +1,9 @@
-#ifndef _BUZZER_H_
-#define _BUZZER_H_ /* 头文件保护，防止重复包含。 */
-
-#include "main.h"
+#ifndef C03D_BUZZER_H
+#define C03D_BUZZER_H /* 蜂鸣器头文件保护。 */
 #include <stdint.h>
-#include <sys/types.h>
-
-
-void buzzer_on(void);
+void buzzer_on(void); /* 本地持续打开，串口接口仅允许有时限鸣叫。 */
 void buzzer_off(void);
 void buzzer_task(void);
-void buzzer_blink(uint32_t gap);
-//gap为间隔时间
-
-
-
-#endif // _BUZZER_H_
+uint8_t Buzzer_SetDuration(uint32_t duration_ms); /* 0关闭，1..10000ms定时响；非阻塞。 */
+uint8_t Buzzer_IsOn(void); /* GPIO命令状态，不是声音传感器反馈。 */
+#endif

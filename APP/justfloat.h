@@ -1,7 +1,7 @@
 #ifndef C30D_JUSTFLOAT_H
 #define C30D_JUSTFLOAT_H /* 头文件保护，防止重复包含。 */
 #include <stdint.h>
-#define JUSTFLOAT_MAX_CHANNELS 40U /* JustFloat解析器最多支持40个float32通道。 */
+#define JUSTFLOAT_MAX_CHANNELS 48U /* JustFloat解析器最多支持48个float32通道。 */
 #define JUSTFLOAT_MAX_BYTES (4U * (JUSTFLOAT_MAX_CHANNELS + 1U)) /* 最大帧字节数：每通道4字节，另加4字节尾标。 */
 typedef struct {
     uint8_t buffer[JUSTFLOAT_MAX_BYTES];

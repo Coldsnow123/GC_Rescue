@@ -25,11 +25,12 @@ ROOT = Path(__file__).resolve().parents[1]
 COLORS = ["#087f8c", "#d17016", "#5970c7", "#c64b77", "#269873", "#9058b4"]
 UNITS = (["rpm"]*4+["g"]*3+["°/s"]*3+["°"]*3+["m"]*2+["m/s"]*2+
          ["°", "°/s", "s"]+[""]*12+["°","°","μs","μs","°","°","",""])
+UNITS += ["°", "°", "", "", "", "ms", "1/s", ""]
 ZH = ("A轮实际转速", "B轮实际转速", "A轮目标转速", "B轮目标转速",
       "加速度 X", "加速度 Y", "加速度 Z", "陀螺仪 X", "陀螺仪 Y", "陀螺仪 Z",
       "俯仰 pitch", "横滚 roll", "陀螺积分 yaw", "惯导 X", "惯导 Y", "惯导 Vx", "惯导 Vy",
       "惯导航向", "惯导角速度", "板端运行时间", "控制使能", "ACK序号", "ACK命令", "ACK状态",
-      "板端接收错误/丢弃", "RX丢弃字节", "TX跳帧", "串口编号", "魔数", "上行版本", "遥测序号", "状态位", "摄像头目标", "套圈目标", "摄像头脉宽", "套圈脉宽", "摄像头最大角度", "套圈最大角度", "摄像头动作", "套圈动作")
+      "板端接收错误/丢弃", "RX丢弃字节", "TX跳帧", "串口编号", "魔数", "上行版本", "遥测序号", "状态位", "摄像头目标", "套圈目标", "摄像头脉宽", "套圈脉宽", "摄像头最大角度", "套圈最大角度", "摄像头动作", "套圈动作", "航向目标", "航向误差", "航向任务状态", "航向任务号低16位", "蜂鸣器", "航向采样年龄", "航向Kp", "航向Kd")
 STYLE = """
 QMainWindow, QWidget {background:#f3f6f8; color:#233545; font-family:'Microsoft YaHei UI','Noto Sans CJK SC','Segoe UI'; font-size:13px;}
 QLabel#title {font-size:25px; font-weight:700; color:#163346;}
@@ -333,7 +334,7 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i,j,QTableWidgetItem(value))
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
-        self.tabs.addTab(self.table,"32/40路遥测")
+        self.tabs.addTab(self.table,"32/40/48路遥测")
         diagnostics=QWidget();v=QVBoxLayout(diagnostics)
         self.stats=label("连接后显示链路统计");self.stats.setWordWrap(True);v.addWidget(self.stats)
         self.ack_label=label("ACK：尚无应答");self.ack_label.setWordWrap(True);v.addWidget(self.ack_label)
@@ -344,7 +345,7 @@ class MainWindow(QMainWindow):
         self.logs=QPlainTextEdit();self.logs.setReadOnly(True);self.logs.document().setMaximumBlockCount(1200);v.addWidget(self.logs,1)
         self.tabs.addTab(diagnostics,"协议与日志")
         help_page=QWidget();v=QVBoxLayout(help_page)
-        help_text=label("操作顺序\n\n1. 选择正确端口与波特率，连接后检查32/40路遥测。\n2. 选择速度、PWM或位置环；位置环输入相对距离m和速度上限rpm。\n3. 确认轮子安全后，点击「使能并开始控制」。\n4. 修改目标后点击「应用目标」；Esc / F12立即发STOP。\n5. 控制结束、失联或程序退出后，需要手动重新使能。\n\n当前已实现\n\n速度、双轮浮点PWM、位置环、PI调参、查询、使能与停车。位置任务到位自动停车，最长30秒；新行程先停车再开始。\n\n尚未接入固件的业务\n\n航向目标、LED、蜂鸣器。界面不发送不存在的命令。\n\n比赛分工\n\n鲁班猫负责自主任务决策；本界面用于开发调试，不是比赛中的遥控入口。\n上行JustFloat不带CRC；软件STOP和看门狗不能替代硬件急停。")
+        help_text=label("操作顺序\n\n1. 选择正确端口与波特率，连接后检查32/40/48路遥测。\n2. 选择速度、PWM或位置环；位置环输入相对距离m和速度上限rpm。\n3. 确认轮子安全后，点击「使能并开始控制」。\n4. 修改目标后点击「应用目标」；Esc / F12立即发STOP。\n5. 控制结束、失联或程序退出后，需要手动重新使能。\n\n当前已实现\n\n速度、双轮浮点PWM、位置环、PI调参、查询、使能与停车。位置任务到位自动停车，最长30秒；新行程先停车再开始。\n\n尚未接入固件的业务\n\n航向目标、LED、蜂鸣器。界面不发送不存在的命令。\n\n比赛分工\n\n鲁班猫负责自主任务决策；本界面用于开发调试，不是比赛中的遥控入口。\n上行JustFloat不带CRC；软件STOP和看门狗不能替代硬件急停。")
         help_text.setWordWrap(True);help_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(help_text);v.addStretch();v.addWidget(button("查看详细使用说明",self.open_manual));self.tabs.addTab(help_page,"使用说明")
         self.plots=[self.speed_plot,self.imu_plot,self.nav_plot]

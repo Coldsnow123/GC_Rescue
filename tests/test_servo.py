@@ -40,7 +40,7 @@ class ServoTests(unittest.TestCase):
         while stream:
             count = rng.randrange(1, 181)
             result += decoder.feed(stream[:count]);stream = stream[count:]
-            self.assertLess(len(decoder.buffer), 164)
+            self.assertLess(len(decoder.buffer), 196)
         self.assertEqual([len(v) for v in result], [32, 40]*50)
         self.assertFalse(h.valid_telemetry([0]))
         v[31] = 32
@@ -101,9 +101,9 @@ class ServoTests(unittest.TestCase):
                 engine._record_stop()
                 with path.open(encoding='utf-8-sig', newline='') as file:
                     rows = list(csv.reader(file))
-                self.assertEqual(len(rows[0]), 42)
-                self.assertTrue(all(len(row)==42 for row in rows))
-                self.assertEqual(rows[-1][-8:], ['']*8)
+                self.assertEqual(len(rows[0]), 50)
+                self.assertTrue(all(len(row)==50 for row in rows))
+                self.assertEqual(rows[-1][-16:], ['']*16)
         finally:
             engine._disconnect()
 

@@ -154,3 +154,19 @@ trace_id=macro-cleanup-20260927 | round=1..3完成 | 主代理Builder、macro_re
 APP/BSP参数宏从61个减少到44个（不含头文件保护），共17个删除或改为文件内常量，无新增宏；保留宏全部有行尾用途/单位说明。移除3项未使用铭牌宏、2项未使用PI别名、重复PWM标度、TTL别名、2项无效DLPF宏；位置环6项局部宏与惯导2项宏收敛。IMU旧DLPF说明改为指向真实0x19寄存器写入，驱动未改。
 
 5组原生C测试通过，协议覆盖122条命令；STM32Cube插件cube-cmake Debug构建通过，无告警，Flash48096B、静态RAM6088B；独立审查通过，git diff --check通过。位置环增益/3mm容差/5rpm到位/100ms稳定/30s总超时、现有300rpm固件校验、65mm轮径/832CPR及PWM与失联保护均不变。不改Core/CubeMX配置，不烧录、不驱动电机。备份：build/backups/macro-cleanup-before-20260927-225340.zip。
+
+## 2026-09-30 航向环、蜂鸣器与鲁班猫协议交接
+
+trace_id=heading-buzzer-20260930。仅软件验证，无实物车辆；未访问真实串口、未烧录、未驱动电机或舵机。
+
+- Cube插件工具链：`tools/build.ps1 -Preset Debug` 返回0，Flash 54,928B、静态RAM 6,808B。产物 `build/Debug/c03d-rescue-demo.elf`，未刷写。
+- `tests/run_native_tests.ps1` 返回0：IMU、调度器yaw发布/连续性丢失/245dps饱和/非有限、惯导、防回绕舵机、距离、编码器、速度PI、航向PD、AT8236、真实C协议路径。固件业务断言回放154条命令；CRC标准向量/位翻转/分片噪声/帧超时均通过。
+- 航向控制测试含最短角跨界、左右方向、相对目标首次锁定、同任务续期、完成锁存、旧任务拒绝、模式切换、yaw陈旧停车、HAL tick绕回、30s任务超时及简化惯性模型收敛。
+- `E:\Anaconda\python.exe -X utf8 -m unittest discover -s tests -p 'test_*.py'`：80项通过。包含32/40/48混合流、黄金向量、新命令范围、旧固件拒绝、辅助设置不RUN、角度任务+舵机/蜂鸣器共存、GUI/HTTP/事件日志/串口枚举回归。
+- `node tests/test_web.cjs`：真实浏览器→本地HTTP→DemoSerial→二进制命令→遥测→UI链路通过；新增角度任务到位、蜂鸣器开关、参数ACK，原速度/PWM/距离/舵机/CSV/移动端/操作权测试继续通过，无JavaScript异常。
+- `node tests/test_waveform.cjs`：游标、差值、缩放/平移、量程、单位、PNG、无效样本、移动端通过。航向波形额外跳过无效yaw和空闲目标，±180°跨界断线。
+- `tools/lubancat_example.py --action heading --a 12 --seconds 5` 离线转向完成并STOP；`--action buzzer --ms 100` 离线ACK成功、不RUN。
+- 截图（构建目录，不入Git）：`build/tests/studio-heading.png`、`studio-desktop.png`、`studio-mobile.png`等；已查看航向页面截图。
+- 独立只读Verifier问题已修正：RUN清掉有效yaw、48通道新增字段遗漏、gyro量程限制、长间隔恢复后的参考有效性、Qt通道列表越界。主代理执行所有修改和最终测试。
+
+未验证：真实转角误差、参数整定、减速带倾斜/振动影响、轮胎打滑、无线桥接串口压力、50ms/30s保护在真实中断负载下的时间误差。上行保持JustFloat无CRC，模拟器只验证流程，不替代真实C协议/电机测试。

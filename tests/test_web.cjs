@@ -11,7 +11,7 @@ const root=path.resolve(__dirname,'..');
  try{
  const url=await new Promise((resolve,reject)=>{let s='';const timer=setTimeout(()=>reject(Error('server startup timeout')),10000);child.stdout.on('data',d=>{s+=d;const m=s.match(/http:\/\/127\.0\.0\.1:\d+\/#[\w-]+/);if(m){clearTimeout(timer);resolve(m[0]);}});child.on('error',reject);child.on('exit',()=>reject(Error(stderr.join(''))));});
  browser=await chromium.launch({executablePath:process.env.BROWSER_EXE||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
- const page=await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('PAGE ERROR',e.stack);});
  let portResponse={ok:true,ports:[{device:'COM2',description:'Bluetooth',sources:['test']},{device:'COM19',description:'USB serial',hwid:'USB VID:PID=1234:5678',sources:['test']}],warnings:[]};
  await page.route('**/api/ports',route=>route.fulfill({json:portResponse}));
  await page.goto(url);await page.waitForFunction(()=>!document.getElementById('demo').disabled);
@@ -74,11 +74,22 @@ const root=path.resolve(__dirname,'..');
  await page.waitForFunction(()=>document.getElementById('position-status').textContent.includes('已到位'));
  await page.waitForFunction(()=>document.getElementById('armed').textContent==='已停机');assert.equal(await page.locator('#safe').isChecked(),false);
  await page.screenshot({path:path.join(root,'build/tests/studio-position-done.png'),fullPage:true});
+ // 航向与蜂鸣器完整链路，模拟器不连接真实硬件。
+ await page.locator('#buzzer-duration').fill('1000');await page.locator('#buzzer-on').click();
+ await page.waitForFunction(()=>document.getElementById('buzzer-state').textContent==='正在鸣叫');
+ await page.locator('#buzzer-off').click();await page.waitForFunction(()=>document.getElementById('buzzer-state').textContent==='已关闭');
+ await page.locator('#heading-gains').click();await page.waitForFunction(()=>document.getElementById('logs').textContent.includes('heading_gains ACK成功'));
+ await page.locator('#heading-mode').click();await page.locator('#heading-angle').fill('12');
+ await page.locator('#safe').check();await page.locator('#start').click();
+ await page.waitForFunction(()=>document.getElementById('heading-state').textContent==='运行中');
+ await page.locator('.heading-section').screenshot({path:path.join(root,'build/tests/studio-heading.png')});
+ await page.waitForFunction(()=>document.getElementById('heading-state').textContent==='已到位',null,{timeout:8000});
+ assert.equal(await page.locator('#armed').textContent(),'已停机');
  await page.locator('[data-page=settings]').click();await page.locator('#write-pi').click();await page.waitForFunction(()=>document.getElementById('logs').textContent.includes('PI设置ACK成功'));
  await page.locator('[data-page=overview]').click();await page.locator('#speed-mode').click();await page.locator('#target-a').fill('260');await page.locator('#target-b').fill('-300');await page.locator('[data-page=settings]').click();
  const configDownload=page.waitForEvent('download');await page.locator('#save-config').click();const configFile=path.join(root,'build/tests/studio-config.json');await (await configDownload).saveAs(configFile);
  await page.locator('[data-page=sensors]').click();await page.locator('#sensor-kind').selectOption('gyro');await page.screenshot({path:path.join(root,'build/tests/studio-sensors.png'),fullPage:true});
- await page.locator('[data-page=diagnostics]').click();assert.equal(await page.locator('#telemetry tr').count(),40);await page.locator('#hello').click();await page.waitForFunction(()=>document.getElementById('logs').textContent.includes('HELLO ACK'));await page.locator('#filter').fill('speed_a');assert.equal(await page.locator('#telemetry tr:visible').count(),1);
+ await page.locator('[data-page=diagnostics]').click();assert.equal(await page.locator('#telemetry tr').count(),48);await page.locator('#hello').click();await page.waitForFunction(()=>document.getElementById('logs').textContent.includes('HELLO ACK'));await page.locator('#filter').fill('speed_a');assert.equal(await page.locator('#telemetry tr:visible').count(),1);
  await page.locator('[data-page=overview]').click();await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:path.join(root,'build/tests/studio-mobile.png'),fullPage:true});
  // 真实HTTP操作权：另一个页面不能静默抢走运行控制。
  const second=await browser.newPage();await second.goto(url);await second.waitForSelector('#ownership:not(.hidden)');assert.equal(await second.locator('#demo').isDisabled(),true);await second.close();
