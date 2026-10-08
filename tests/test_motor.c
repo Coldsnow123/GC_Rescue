@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include "bsp_motor.h"
 TIM_HandleTypeDef htim1,htim10,htim11;
+static uint32_t tick;
+uint32_t HAL_GetTick(void) { return tick; }
 HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *h,uint32_t ch) {
     h->started|=1U<<ch;return HAL_OK;
 }
@@ -32,7 +34,8 @@ static void truth(MOTOR_ID motor,float requested,unsigned drive_ticks) {
 }
 int main(void) {
     htim1.arr=htim10.arr=htim11.arr=16799;
-    motor_init();outputs(0,0,0,0);
+    motor_init();assert(motor_stop_brake_enabled);outputs(0,0,0,0);
+    motor_stop_brake_enabled=0U; /* 显式关闭以验证滑行对照。 */
     assert(htim1.started==12&&htim10.started==1&&htim11.started==1);
     for(int m=0;m<2;m++) {
         truth((MOTOR_ID)m,0,0);truth((MOTOR_ID)m,500,8400);
@@ -45,6 +48,35 @@ int main(void) {
     motor_set(MOTORA,NAN);motor_set(MOTORB,INFINITY);outputs(0,0,0,0);
     motor_set(MOTORA,INT_MIN);motor_set(MOTORB,INT_MAX);outputs(0,16800,16800,0);
     motor_stop();outputs(0,0,0,0);
+    /* 制动开关：开启后非零->零才触发，重复STOP不续期。 */
+    assert(!motor_stop_brake_enabled);
+    htim1.arr=htim10.arr=htim11.arr=16799;
+    motor_stop_brake_enabled=1U;
+    tick=100;motor_set(MOTORA,500);motor_set(MOTORB,-500);
+    motor_stop();outputs(16800,16800,16800,16800);
+    tick=249;motor_stop();outputs(16800,16800,16800,16800);
+    tick=250;motor_stop();outputs(0,0,0,0);
+    tick=400;motor_stop();outputs(0,0,0,0);
+    /* 两轮各自计时；取消其中一轮不能取消或延长另一轮。 */
+    tick=1000;motor_set(MOTORA,300);motor_set(MOTORB,300);motor_set(MOTORA,0);
+    tick=1050;motor_set(MOTORB,0);outputs(16800,16800,16800,16800);
+    tick=1100;motor_set(MOTORA,NAN);outputs(0,0,16800,16800);
+    motor_stop();outputs(0,0,16800,16800);
+    tick=1199;motor_stop();outputs(0,0,16800,16800);
+    tick=1200;motor_stop();outputs(0,0,0,0);
+    tick=UINT32_MAX-50U;motor_set(MOTORA,300);motor_stop();
+    outputs(16800,16800,0,0);
+    tick=98;motor_stop();outputs(16800,16800,0,0);
+    tick=99;motor_stop();outputs(0,0,0,0);
+    tick=500;motor_set(MOTORA,300);motor_stop();
+    motor_set(MOTORA,500);outputs(16800,8400,0,0);
+    motor_set(MOTORA,NAN);outputs(0,0,0,0);
+    motor_stop();outputs(0,0,0,0);
+    motor_set(MOTORA,300);motor_stop();motor_stop_brake_enabled=0;
+    motor_stop();outputs(0,0,0,0);
+    motor_stop_brake_enabled=1;motor_stop();outputs(0,0,0,0);
+    motor_init();assert(motor_stop_brake_enabled);outputs(0,0,0,0);
+    motor_stop_brake_enabled=0U;
     motor_set((MOTOR_ID)2,500);outputs(0,0,0,0);
     htim1.arr=1999;htim10.arr=999;htim11.arr=16799;
     motor_set(MOTORA,500);motor_set(MOTORB,500);outputs(1000,8400,2000,1000);

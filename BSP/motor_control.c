@@ -60,6 +60,14 @@ static void StopLocked(uint8_t timeout)
     ClearTargets();
     motor_stop();
 }
+/* 非有限运算/传感器失效必须立即00，不能启动或保留普通停车制动。 */
+static void FaultStopLocked(void)
+{
+    enabled = 0U;
+    timed_out = 1U;
+    ClearTargets();
+    motor_coast();
+}
 static void EnableLocked(uint32_t now, uint32_t deadline)
 {
     StopLocked(0U);
@@ -227,7 +235,7 @@ uint8_t SpeedPI_TrySetHeadingUntil(uint32_t task, float angle, float max_rpm,
     if (!enabled || !Encoder_IsReady() || !ValidDeadline(deadline, now)) {
         Unlock(mask); return HEADING_NOT_ARMED;
     }
-    if (!SpeedPI_YawReady()) { StopLocked(1U); Unlock(mask); return HEADING_NO_SENSOR; }
+    if (!SpeedPI_YawReady()) { FaultStopLocked(); Unlock(mask); return HEADING_NO_SENSOR; }
     if (task <= last_heading_task) {
         if (task != last_heading_task || mode != CONTROL_HEADING || angle != heading_request ||
             relative != heading_relative || max_rpm != heading.max_rpm) {
@@ -272,9 +280,9 @@ static float WheelOutput(SpeedPI *pi, float target, float measured)
 void SpeedPI_ControlTick(void)
 {
     Encoder_update();
-    if (ExpiredAt(HAL_GetTick()) || !Encoder_IsReady() ||
-        !isfinite(enc_a.speed_rpm) || !isfinite(enc_b.speed_rpm)) {
-        StopLocked(1U);
+    if (ExpiredAt(HAL_GetTick())) { StopLocked(1U); }
+    if (!Encoder_IsReady() || !isfinite(enc_a.speed_rpm) || !isfinite(enc_b.speed_rpm)) {
+        FaultStopLocked();
     }
     if (!enabled) { motor_stop(); return; }
 
@@ -284,17 +292,18 @@ void SpeedPI_ControlTick(void)
         }
         target_a = PositionLoop_Update(&position_a, enc_a.count, enc_a.speed_rpm);
         target_b = PositionLoop_Update(&position_b, enc_b.count, enc_b.speed_rpm);
-        if (!isfinite(target_a) || !isfinite(target_b)) { StopLocked(1U); return; }
+        if (!isfinite(target_a) || !isfinite(target_b)) { FaultStopLocked(); return; }
         position_done = position_a.done && position_b.done;
     }
     if (mode == CONTROL_HEADING) {
-        if (!SpeedPI_YawReady() || (!heading.done && (uint32_t)(HAL_GetTick()-heading_started) >= 30000U)) {
+        if (!SpeedPI_YawReady()) { FaultStopLocked(); return; }
+        if (!heading.done && (uint32_t)(HAL_GetTick()-heading_started) >= 30000U) {
             StopLocked(1U); return;
         }
         target_b = HeadingLoop_Update(&heading, yaw_deg, yaw_rate,
                                      enc_a.speed_rpm, enc_b.speed_rpm, heading_kp, heading_kd);
         target_a = -target_b;
-        if (!isfinite(target_b)) { StopLocked(1U); return; }
+        if (!isfinite(target_b)) { FaultStopLocked(); return; }
     }
     float duty_a, duty_b;
     if (mode == CONTROL_PWM) {
@@ -306,9 +315,12 @@ void SpeedPI_ControlTick(void)
     }
     /* 极端有限目标也可能令PI中间运算溢出；整车锁止，禁止自动恢复。 */
     if (!isfinite(duty_a) || !isfinite(duty_b)) {
-        StopLocked(1U);
+        FaultStopLocked();
         return;
     }
-    motor_set(MOTORA, duty_a);
-    motor_set(MOTORB, duty_b);
+    /* 非零速度目标下的瞬时零转矩不是停车；只让真正零目标触发短制动。 */
+    if (mode != CONTROL_PWM && target_a != 0.0f && duty_a == 0.0f) { motor_release(MOTORA); }
+    else { motor_set(MOTORA, duty_a); }
+    if (mode != CONTROL_PWM && target_b != 0.0f && duty_b == 0.0f) { motor_release(MOTORB); }
+    else { motor_set(MOTORB, duty_b); }
 }

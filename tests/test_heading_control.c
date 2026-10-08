@@ -12,6 +12,8 @@ uint32_t Encoder_GetCountsPerTurn(uint8_t w) {return w<2?832:0;}
 uint8_t Encoder_IsReady(void) {return 1;}
 void motor_set(MOTOR_ID id,float v) {duty[id]=v;}
 void motor_stop(void) {duty[0]=duty[1]=0;}
+void motor_coast(void) { motor_stop(); }
+void motor_release(MOTOR_ID id) { motor_set(id, 0); }
 static void ready(float yaw) {
     SpeedPI_ControlInit();SpeedPI_UpdateYaw(yaw,0,1);SpeedPI_SetEnabled(1);
 }

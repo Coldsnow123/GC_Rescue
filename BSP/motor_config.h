@@ -18,8 +18,10 @@
 #define ENCODER_A_DIRECTION      -1 /* A轮反馈极性；实测正驱动计数递减，因此取-1。 */
 #define ENCODER_B_DIRECTION       1 /* 逻辑B轮反馈极性；D接口方向仍须实物确认。 */
 
-/* AT8236：运行时用驱动/刹车慢衰减；零目标仍为00滑行停机。 */
-#define MOTOR_PWM_SLOW_DECAY       1 /* 编译选择AT8236慢衰减：1启用，0用快衰减；STOP均为00。 */
+/* AT8236：运行时用驱动/刹车慢衰减；停车先限时11制动，再释放到00。 */
+#define MOTOR_PWM_SLOW_DECAY       1 /* 编译选择AT8236慢衰减：1启用，0用快衰减；STOP使用独立限时制动。 */
+
+#define MOTOR_STOP_BRAKE_MAX_MS   150U /* 普通停车电气制动最长150ms；非阻塞，到时释放，不做永久驻车。 */
 
 /* 低速调试起点，未经带载整定；Ki为每个5ms周期的离散积分系数。 */
 #define MOTOR_DEFAULT_KP          2.0f /* 速度PI比例系数初值，输出单位为PWM千分比。 */

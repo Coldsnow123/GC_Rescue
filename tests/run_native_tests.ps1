@@ -24,6 +24,8 @@ try {
     & .\build\tests\test_heading_control.exe
     & $gcc @flags tests/test_motor.c BSP/bsp_motor.c -lm -o build/tests/test_motor.exe
     & .\build\tests\test_motor.exe
+    & $gcc @flags tests/test_control_brake.c BSP/bsp_motor.c BSP/speed_pi.c BSP/motor_control.c BSP/position_loop.c BSP/heading_loop.c -lm -o build/tests/test_control_brake.exe
+    & .\build\tests\test_control_brake.exe
     & $gcc @flags tests/test_firmware.c BSP/duoji.c APP/buzzer.c APP/protocol.c APP/compact_frame.c APP/justfloat.c BSP/speed_pi.c BSP/motor_control.c BSP/position_loop.c BSP/heading_loop.c -lm -o build/tests/compact-firmware.exe
     & .\build\tests\compact-firmware.exe
 } finally { Pop-Location }

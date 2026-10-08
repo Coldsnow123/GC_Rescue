@@ -14,6 +14,8 @@ uint32_t Encoder_GetCountsPerTurn(uint8_t wheel) { return wheel < 2 ? 832U : 0U;
 uint8_t Encoder_IsReady(void) { return encoder_ready; }
 void motor_set(MOTOR_ID id,float value) { duty[id]=value; }
 void motor_stop(void) { duty[0]=duty[1]=0; }
+void motor_coast(void) { motor_stop(); }
+void motor_release(MOTOR_ID id) { motor_set(id, 0); }
 static void near(float a,float b) { assert(fabsf(a-b)<.0001f); }
 int main(void) {
     SpeedPI pi;
